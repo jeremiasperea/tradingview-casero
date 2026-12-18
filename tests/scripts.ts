@@ -198,3 +198,12 @@ plot(request.security("ECONOMICS:(USM2 + EUM2*FX:EURUSD) / 1000000000000", timef
 if barstate.islast
     txt = "M2 global: " + str.tostring(math.round(total / 1e12, 2)) + " B"
     label.new(bar_index, total, txt)`;
+
+/** PineTS JavaScript that floods the main thread with messages from inside the sandbox. */
+export const JS_FLOOD = `($) => {
+    const { close } = $.data;
+    const { plot, indicator } = $.pine;
+    indicator('JS inundación', { overlay: true });
+    for (let i = 0; i < 50000; i++) self.postMessage({ flood: i });
+    plot(close, 'c');
+}`;

@@ -590,6 +590,22 @@ test('24 · verificación numérica de SMA, EMA y RSI (nativos y PineTS) contra 
 
 // ── 5. Modo PineTS JavaScript, seguridad e IA ──────────────────────────────────────
 
+test('25b · modo JavaScript: un script que inunda de mensajes se detiene', async ({ app }) => {
+    const { page } = app;
+    app.allowErrors(ENGINE_FAILED);
+    await openEditor(page);
+    await page.selectOption('[data-testid="editor-mode"]', 'pinets-js');
+    await pasteCode(page, S.JS_FLOOD);
+    await page.click('[data-testid="ed-add"]');
+    await page.getByRole('button', { name: /Entiendo el riesgo/ }).click();
+    await waitConsole(page, /demasiados mensajes/);
+    // The app stays usable: a correct script still runs afterwards.
+    await pasteCode(page, S.JS_OK);
+    await page.click('[data-testid="ed-add"]');
+    await page.getByRole('button', { name: /Entiendo el riesgo/ }).click();
+    await waitConsole(page, /«JS de prueba» agregado/);
+});
+
 test('25 · modo JavaScript: pide permiso, corre aislado y bloquea la red', async ({ app }) => {
     const { page } = app;
     app.allowErrors(ENGINE_FAILED);

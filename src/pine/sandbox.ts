@@ -28,6 +28,8 @@ type Msg = { kind?: string; reqId?: number; sessionId?: number };
 /** A run that blocks the worker longer than this is considered stuck. */
 export const HUNG_MS = 25_000;
 const BOOT_MS = 30_000;
+/** A worker sending more messages than this within one second is flooding the app and is killed. */
+export const MAX_MSGS_PER_SEC = 2_000;
 
 const CSP = [
     "default-src 'none'",
@@ -64,7 +66,7 @@ const SUFFIX = `\n;self.postMessage({ __ocBooted: true });\n`;
 // Runs in the iframe: boots the worker from the code the parent sends, relays messages both
 // ways and watches the heartbeat. Only messages from `parent` are accepted.
 const RELAY = `
-let worker = null, booted = false, bootAt = 0, lastPong = 0, seq = 0, timer = 0;
+let worker = null, booted = false, bootAt = 0, lastPong = 0, seq = 0, timer = 0, winStart = 0, winCount = 0;
 const queue = [];
 const toParent = (m) => parent.postMessage(m, '*');
 const fail = (kind, message) => { clearInterval(timer); if (worker) worker.terminate(); worker = null; toParent({ __oc: kind, message }); };
@@ -82,6 +84,9 @@ addEventListener('message', (e) => {
           if ('__ocPong' in d) { lastPong = Date.now(); return; }
           if ('__ocBooted' in d) { booted = true; lastPong = Date.now(); toParent({ __oc: 'booted' }); return; }
         }
+        const now = Date.now();
+        if (now - winStart >= 1000) { winStart = now; winCount = 0; }
+        if (++winCount > ${MAX_MSGS_PER_SEC}) return fail('flood', '');
         toParent({ __oc: 'from-worker', data: d });
       };
       worker.onerror = (ev) => {
@@ -162,6 +167,9 @@ class SandboxedWorker implements WorkerLike {
                 return;
             case 'hung':
                 this.failAll(`El script estuvo bloqueado más de ${HUNG_MS / 1000} s (¿un bucle infinito?) y se detuvo.`);
+                return;
+            case 'flood':
+                this.failAll(`El script envió demasiados mensajes (más de ${MAX_MSGS_PER_SEC} por segundo) y se detuvo.`);
                 return;
         }
     };
