@@ -1,8 +1,10 @@
 // Real-time quotes for the watchlist and the price alerts, straight from the exchanges' public
 // endpoints (no API keys): Binance spot and USDⓈ-M futures (WebSocket miniTicker streams),
 // Coinbase Exchange (WebSocket ticker channel) and Hyperliquid (REST `metaAndAssetCtxs`
-// polling, one request per dex in use). Each source reconnects with exponential backoff.
+// polling, one request per dex in use) and BYMA (data912's live panels through the local server,
+// src/market/byma.ts). Each source reconnects with exponential backoff.
 import { Emitter } from '../app/storage';
+import { bymaTicker, onBymaState, watchLive } from './byma';
 
 export interface Quote {
     symbol: string;
@@ -12,13 +14,13 @@ export interface Quote {
     time: number;
 }
 
-export type SourceId = 'binance' | 'binance-futures' | 'coinbase' | 'hyperliquid';
+export type SourceId = 'binance' | 'binance-futures' | 'coinbase' | 'hyperliquid' | 'byma';
 export type SourceState = 'idle' | 'connecting' | 'live' | 'error';
 
 export const quotes = new Map<string, Quote>();
 export const quoteChanged = new Emitter<Quote>();
 export const sourceChanged = new Emitter<void>();
-const states: Record<SourceId, SourceState> = { binance: 'idle', 'binance-futures': 'idle', coinbase: 'idle', hyperliquid: 'idle' };
+const states: Record<SourceId, SourceState> = { binance: 'idle', 'binance-futures': 'idle', coinbase: 'idle', hyperliquid: 'idle', byma: 'idle' };
 export const sourceStates = (): Readonly<Record<SourceId, SourceState>> => states;
 
 function setState(id: SourceId, s: SourceState): void {
@@ -281,6 +283,29 @@ const binanceFutures = new BinanceSource('binance-futures', ['wss://fstream.bina
 const coinbase = new CoinbaseSource('coinbase', ['wss://ws-feed.exchange.coinbase.com']);
 const hyperliquid = new HyperliquidSource();
 
+// ── BYMA (data912 snapshots, polled by src/market/byma.ts) ──────────────────────────────
+
+onBymaState((s) => setState('byma', s));
+let bymaWanted = new Map<string, string[]>(); // ticker → app symbols
+let stopByma: (() => void) | null = null;
+
+function setByma(entries: Array<[string, string]>): void {
+    const next = new Map<string, string[]>();
+    for (const [ticker, symbol] of entries) next.set(ticker, [...(next.get(ticker) ?? []), symbol]);
+    bymaWanted = next;
+    if (!next.size) {
+        stopByma?.();
+        stopByma = null;
+    } else {
+        stopByma ??= watchLive((snap) => {
+            for (const [ticker, symbols] of bymaWanted) {
+                const row = snap.rows.get(ticker);
+                if (row?.price != null) for (const s of symbols) publish(s, row.price, row.changePct);
+            }
+        });
+    }
+}
+
 const demands = new Map<string, Set<string>>(); // consumer → symbols
 
 /** Declare which symbols a consumer (watchlist, alerts…) needs; the union is streamed. */
@@ -292,14 +317,21 @@ export function demand(consumer: string, symbols: Iterable<string>): void {
     const bf: Array<[string, string]> = [];
     const cb: Array<[string, string]> = [];
     const hl: Array<[string, string, string]> = [];
+    const by: Array<[string, string]> = [];
     for (const sym of all) {
+        const ticker = bymaTicker(sym);
+        if (ticker) {
+            by.push([ticker, sym]);
+            continue;
+        }
         const p = parseSymbol(sym);
         if (!p) continue;
         if (p.source === 'binance') b.push([p.key, sym]);
         else if (p.source === 'binance-futures') bf.push([p.key, sym]);
         else if (p.source === 'coinbase') cb.push([p.key, sym]);
-        else hl.push([p.dex ?? '', p.key, sym]);
+        else if (p.source === 'hyperliquid') hl.push([p.dex ?? '', p.key, sym]);
     }
+    setByma(by);
     binance.setSymbols(b);
     binanceFutures.setSymbols(bf);
     coinbase.setSymbols(cb);

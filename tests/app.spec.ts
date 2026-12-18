@@ -956,3 +956,96 @@ test('39 · datos macro: un M2 global con ECONOMICS:/FX_IDC: y fuentes oficiales
         expect(Math.abs(api.usm2 / ref - 1), `USM2 ${api.usm2} vs. FRED ${ref}`).toBeLessThan(1e-9);
     }
 });
+
+// ── 12. Argentina (BYMA) vía data912 ────────────────────────────────────────────────────
+
+interface BymaLiveRow {
+    symbol: string;
+    kind: 'stocks' | 'cedears';
+    price: number;
+}
+
+async function bymaLive(page: Page, ticker: string): Promise<BymaLiveRow | undefined> {
+    return page.evaluate(async (t) => {
+        const res = await fetch('/api/byma/live');
+        const body = (await res.json()) as { rows?: BymaLiveRow[] };
+        return body.rows?.find((r) => r.symbol === t);
+    }, ticker);
+}
+
+const loadedBars = (page: Page, symbol: string, timeframe: string): Promise<number> =>
+    page.evaluate(([s, tf]) => Math.max(0, ...window.__ocTest.loads.filter((l) => l.symbol.includes(s!) && l.timeframe === tf).map((l) => l.bars)), [symbol, timeframe]);
+
+test('40 · Argentina: BYMA:GGAL con velas diarias y precio en vivo en la lista', async ({ app, request }) => {
+    const { page } = app;
+    // The local proxy answers the live panels and the daily history of a BYMA stock.
+    const live = await bymaLive(page, 'GGAL');
+    expect(live?.kind).toBe('stocks');
+    expect(live!.price).toBeGreaterThan(0);
+    const hist = await request.get('/api/byma/history/stocks/GGAL');
+    expect(hist.status()).toBe(200);
+    expect(((await hist.json()) as { bars: number[][] }).bars.length).toBeGreaterThan(1000);
+    // Strict ticker validation: anything else is refused without asking data912.
+    for (const path of ['/api/byma/history/stocks/ggal%2F..', '/api/byma/history/stocks/..', '/api/byma/history/bonds/GGAL']) {
+        const res = await request.get(path);
+        expect(res.status(), path).toBeGreaterThanOrEqual(400);
+        expect(res.status(), path).toBeLessThan(500);
+        expect(((await res.json()) as { error: string }).error, path).toBeTruthy();
+    }
+
+    await page.evaluate(() => window.__ws.active.setSymbol('BYMA:GGAL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('D'));
+    await waitLoaded(page, 'GGAL', 'D');
+    expect(await page.evaluate(() => window.__ws.chart.market.provider)).toBe('byma');
+    expect(await loadedBars(page, 'GGAL', 'D')).toBeGreaterThan(200);
+    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+
+    // Intraday: built from the polled prices, so the chart opens with the current price.
+    await page.evaluate(() => window.__ws.active.setTimeframe('1'));
+    await waitLoaded(page, 'GGAL', '1');
+
+    // The watchlist shows the live BYMA price (the same snapshot the proxy serves).
+    await page.evaluate(() => {
+        const s = JSON.parse(localStorage.getItem('oc.watchlists') ?? 'null') ?? { lists: [], favorites: [], sort: 'manual' };
+        s.lists = [{ id: 'ar', name: 'Argentina (prueba)', symbols: ['BYMA:GGAL', 'BYMA:AAPL'] }, ...(s.lists ?? [])];
+        s.activeId = 'ar';
+        s.favorites ??= [];
+        s.sort ??= 'manual';
+        localStorage.setItem('oc.watchlists', JSON.stringify(s));
+    });
+    await page.reload();
+    await waitReady(page);
+    await openPanel(page, 'Lista de seguimiento');
+    const row = page.locator('[data-testid="watch-row"][data-symbol="BYMA:GGAL"]');
+    await expect(row).toContainText(/\d+(\.\d{3})*,\d{2}/, { timeout: 30_000 });
+    const shown = parseEs(/(\d+(?:\.\d{3})*,\d{2})/.exec(await row.innerText())![1]!);
+    const now = await bymaLive(page, 'GGAL');
+    expect(Math.abs(shown - now!.price) / now!.price).toBeLessThan(0.02);
+});
+
+test('41 · Argentina: un CEDEAR (BYMA:AAPL) carga su historia diaria', async ({ app }) => {
+    const { page } = app;
+    expect((await bymaLive(page, 'AAPL'))?.kind).toBe('cedears');
+    await page.evaluate(() => window.__ws.active.setSymbol('BYMA:AAPL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('D'));
+    await waitLoaded(page, 'AAPL', 'D');
+    expect(await loadedBars(page, 'AAPL', 'D')).toBeGreaterThan(200);
+    // Weekly bars are aggregated from the daily history.
+    await page.evaluate(() => window.__ws.active.setTimeframe('W'));
+    await waitLoaded(page, 'AAPL', 'W');
+    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+});
+
+test('42 · Argentina: un ticker inexistente avisa que no está disponible', async ({ app, request }) => {
+    const { page } = app;
+    // data912 answers 200 with {"Error": …}: the proxy turns it into a clear 404.
+    const api = await request.get('/api/byma/history/stocks/ZZZZ9');
+    expect(api.status()).toBe(404);
+    expect(((await api.json()) as { error: string }).error).toBe('BYMA:ZZZZ9 no está disponible (data912 no tiene ese ticker)');
+    await page.evaluate(() => window.__ws.active.setSymbol('BYMA:ZZZZ9'));
+    await expect(page.locator('.vela-toast').filter({ hasText: 'BYMA:ZZZZ9 no está disponible' })).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => page.evaluate(() => window.__ocTest.unavailable.length)).toBeGreaterThan(0);
+    // The app keeps working: another symbol loads afterwards.
+    await page.evaluate(() => window.__ws.active.setSymbol('BINANCE:ETHUSDT'));
+    await waitLoaded(page, 'ETHUSDT');
+});

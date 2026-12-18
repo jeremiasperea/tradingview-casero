@@ -187,7 +187,7 @@ function evaluate(node: Node, value: (kind: Kind, code: string) => number): numb
 
 // ── Timeframe grid ──────────────────────────────────────────────────────────────────────
 
-interface Grid {
+export interface Grid {
     /** Open time of the bar that contains `t`. */
     start(t: number): number;
     /** Open time of the bar after the one opening at `slot`. */
@@ -198,7 +198,8 @@ interface Grid {
 
 const fixed = (step: number): Grid => ({ start: (t) => Math.floor(t / step) * step, next: (s) => s + step, approx: step });
 
-function gridOf(timeframe: string): Grid {
+/** The bar grid of a timeframe (also used by src/market/byma.ts, so both align the same way). */
+export function gridOf(timeframe: string): Grid {
     const m = /^(\d*)([a-zA-Z]?)$/.exec(timeframe.trim());
     const n = m && m[1] ? Number(m[1]) : 1;
     if (!m || !(n >= 1)) throw new Error(`Temporalidad no reconocida: ${timeframe}`);
