@@ -45,7 +45,8 @@ const PER_HOST = 2;
 
 const hosts = new Map<string, { active: number; waiting: Array<() => void> }>();
 
-async function withHostSlot<T>(url: string, run: () => Promise<T>): Promise<T> {
+/** Run `run` holding one of the PER_HOST request slots of `url`'s host (shared with server/byma.ts). */
+export async function withHostSlot<T>(url: string, run: () => Promise<T>): Promise<T> {
     const host = new URL(url).host;
     let q = hosts.get(host);
     if (!q) hosts.set(host, (q = { active: 0, waiting: [] }));
@@ -63,7 +64,7 @@ async function withHostSlot<T>(url: string, run: () => Promise<T>): Promise<T> {
 /** Upstream responses larger than this are rejected instead of being buffered in memory. */
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
 
-async function readCapped(res: Response, url: string): Promise<string> {
+export async function readCapped(res: Response, url: string): Promise<string> {
     const tooLarge = (): Error => new Error(`Respuesta demasiado grande de ${new URL(url).host} (más de ${MAX_BODY_BYTES / 1024 / 1024} MB)`);
     if (Number(res.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
         await res.body?.cancel();

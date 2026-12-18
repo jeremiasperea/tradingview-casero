@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { bymaData } from './server/byma.ts';
 import { macroData } from './server/macro.ts';
 
 const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
@@ -90,7 +91,8 @@ function velaPinetsWorker(): Plugin {
 
 export default defineConfig({
     // macroData: M2 and exchange rates for ECONOMICS:/FX:/FX_IDC: symbols (server/macro.ts).
-    plugins: [velaPinetsWorker(), macroData()],
+    // bymaData: Argentine stocks and CEDEARs for BYMA: symbols, via data912 (server/byma.ts).
+    plugins: [velaPinetsWorker(), macroData(), bymaData()],
     define: {
         __APP_VERSION__: JSON.stringify(readVersion('./package.json')),
         __PINETS_VERSION__: JSON.stringify(versionOf('pinets')),
