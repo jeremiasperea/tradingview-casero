@@ -11,8 +11,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(sel: K | `${K}.${string
     if (classes.length) el.className = classes.join(' ');
     for (const [k, v] of Object.entries(attrs)) {
         if (v === undefined || v === null || v === false) continue;
-        if (k === 'html') el.innerHTML = String(v);
-        else if (k === 'text') el.textContent = String(v);
+        if (k === 'text') el.textContent = String(v);
         else el.setAttribute(k, v === true ? '' : String(v));
     }
     for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);

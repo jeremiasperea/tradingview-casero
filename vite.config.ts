@@ -1,8 +1,46 @@
 import { defineConfig, type Plugin } from 'vite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { runInNewContext } from 'node:vm';
 import { macroData } from './server/macro.ts';
+
+const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
+
+/**
+ * Decodes the body of a JavaScript string literal without executing it. Template literals with
+ * `${` interpolation and malformed escapes are rejected.
+ */
+function decodeStringLiteral(body: string, quote: string): string {
+    if (quote === '`' && body.includes('${')) throw new Error('worker_default template literal has interpolation');
+    let out = '';
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i]!;
+        if (ch !== '\\') {
+            out += ch;
+            continue;
+        }
+        const next = body[++i];
+        if (next === undefined) throw new Error('worker_default literal ends with a backslash');
+        if (next in SIMPLE_ESCAPES && !(next === '0' && /[0-9]/.test(body[i + 1] ?? ''))) out += SIMPLE_ESCAPES[next];
+        else if (next === 'x') {
+            const hex = body.slice(i + 1, i + 3);
+            if (!/^[0-9a-fA-F]{2}$/.test(hex)) throw new Error('bad \\x escape in worker_default');
+            out += String.fromCharCode(parseInt(hex, 16));
+            i += 2;
+        } else if (next === 'u') {
+            const braced = body[i + 1] === '{' ? /^\{([0-9a-fA-F]{1,6})\}/.exec(body.slice(i + 1)) : null;
+            const hex = braced ? braced[1]! : body.slice(i + 1, i + 5);
+            if (!/^[0-9a-fA-F]+$/.test(hex) || (!braced && hex.length !== 4)) throw new Error('bad \\u escape in worker_default');
+            out += String.fromCodePoint(parseInt(hex, 16));
+            i += braced ? braced[0].length : 4;
+        } else if (next === '\r') {
+            if (body[i + 1] === '\n') i++;
+        } else if (next === '\n' || next === '\u2028' || next === '\u2029') {
+            // line continuation: contributes nothing
+        } else if (/[0-9]/.test(next)) throw new Error('legacy octal escape in worker_default');
+        else out += next;
+    }
+    return out;
+}
 
 // Versions are read from the INSTALLED packages, so the UI (and the "Adaptar con IA"
 // prompt) always reports what really runs, never a hard-coded guess.
@@ -32,7 +70,7 @@ function velaPinetsWorker(): Plugin {
         if (quote !== "'" && quote !== '"' && quote !== '`') throw new Error('worker_default is not a string literal');
         let i = start + 1;
         while (i < src.length && src[i] !== quote) i += src[i] === '\\' ? 2 : 1;
-        const code = runInNewContext(src.slice(start, i + 1)) as unknown;
+        const code = decodeStringLiteral(src.slice(start + 1, i), quote);
         if (typeof code !== 'string' || code.length < 10_000) throw new Error('worker_default literal looks wrong');
         return code;
     };

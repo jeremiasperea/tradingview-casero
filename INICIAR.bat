@@ -26,10 +26,10 @@ if errorlevel 1 (
 )
 
 if not exist "node_modules\@luxalgo\vela\" (
-  echo  [Outliners Charts] Instalando dependencias por primera vez ^(npm install^)...
-  call npm install
+  echo  [Outliners Charts] Instalando dependencias por primera vez ^(npm ci^)...
+  call npm ci
   if errorlevel 1 (
-    echo  [Outliners Charts] Fallo "npm install". Revisa tu conexion a internet y vuelve a intentar.
+    echo  [Outliners Charts] Fallo "npm ci". Revisa tu conexion a internet y vuelve a intentar.
     pause
     exit /b 1
   )

@@ -60,6 +60,32 @@ async function withHostSlot<T>(url: string, run: () => Promise<T>): Promise<T> {
     }
 }
 
+/** Upstream responses larger than this are rejected instead of being buffered in memory. */
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
+
+async function readCapped(res: Response, url: string): Promise<string> {
+    const tooLarge = (): Error => new Error(`Respuesta demasiado grande de ${new URL(url).host} (más de ${MAX_BODY_BYTES / 1024 / 1024} MB)`);
+    if (Number(res.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
+        await res.body?.cancel();
+        throw tooLarge();
+    }
+    if (!res.body) return '';
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_BODY_BYTES) {
+            await reader.cancel();
+            throw tooLarge();
+        }
+        chunks.push(value);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 async function fetchText(url: string, accept = '*/*'): Promise<string> {
     return withHostSlot(url, async () => {
         let last: unknown;
@@ -67,7 +93,7 @@ async function fetchText(url: string, accept = '*/*'): Promise<string> {
             try {
                 const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: accept }, signal: AbortSignal.timeout(45_000) });
                 if (!res.ok) throw new Error(`HTTP ${res.status} de ${new URL(url).host}`);
-                return await res.text();
+                return await readCapped(res, url);
             } catch (err) {
                 last = err;
             }
