@@ -606,6 +606,18 @@ test('25b · modo JavaScript: un script que inunda de mensajes se detiene', asyn
     await waitConsole(page, /«JS de prueba» agregado/);
 });
 
+test('25c · texto de scripts (título, etiquetas, plots) nunca se interpreta como HTML', async ({ app }) => {
+    const { page } = app;
+    await addScriptApi(page, S.PINE_HTML_TEXT, 'oc-test-html');
+    await indicatorByTitle(page, '<img src=x onerror=window.__xss=1>');
+    await page.mouse.move(800, 400);
+    await page.waitForTimeout(2000);
+    // The payload does reach the DOM (legend), as plain text.
+    expect(await page.evaluate(() => document.body.innerText.includes('<img src=x onerror=window.__xss=1>'))).toBe(true);
+    expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+    expect(await page.locator('img[src="x"], b[onmouseover]').count()).toBe(0);
+});
+
 test('25 · modo JavaScript: pide permiso, corre aislado y bloquea la red', async ({ app }) => {
     const { page } = app;
     app.allowErrors(ENGINE_FAILED);

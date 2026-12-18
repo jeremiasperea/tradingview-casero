@@ -207,3 +207,10 @@ export const JS_FLOOD = `($) => {
     for (let i = 0; i < 50000; i++) self.postMessage({ flood: i });
     plot(close, 'c');
 }`;
+
+/** Pine whose title and label text carry HTML: they must render as text, never as markup. */
+export const PINE_HTML_TEXT = `//@version=6
+indicator("<img src=x onerror=window.__xss=1>", overlay=true)
+if barstate.islast
+    label.new(bar_index, high, "<img src=x onerror=window.__xss=2>")
+plot(close, "<b onmouseover=window.__xss=3>c</b>")`;
