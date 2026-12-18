@@ -14,10 +14,10 @@ Research: Engram tradingview_casero/stock-data-research. Also closes audit M1 (C
 
 ## Tasks
 
-- T1 [S1, S2] worker — data912 proxy + BYMA source + intraday candles from polls (Risk: item 6 partly, live external data) — commit: pending
+- T1 [S1, S2] worker — data912 proxy + BYMA source + intraday candles from polls — commits: 1ffe499 (server), c2fa8b1 (client+tests 40-42); e2e 45/45. Slice boundary: 783 lines, past ~400
 - T2 [S1, S3] worker — Alpaca proxy (.env key) + ALPACA source REST bars + live WS relay (Risk: item 2, credentials) — commit: pending
 - T3 [S4] inline/worker — CSP (Risk: item 2) — commit: pending
-- T4 [S5, S6] inline — watchlists + README — commit: pending
+- T4 [S5, S6] inline — watchlists + README + BYMA labels in src/app/status.ts PROVIDER map and src/watchlist/panel.ts venue/footer/suggestions; add *.swp to .gitignore — commit: pending
 
 ## Log
 
