@@ -53,8 +53,8 @@ const versionOf = (pkg: string): string => readVersion(`./node_modules/${pkg}/pa
  * PineWorkerEngine keeps it as a private string constant (`worker_default`) that it would
  * start as a same-origin Blob worker; the app starts that same code inside a sandboxed
  * iframe instead (see src/pine/sandbox.ts), through the engine's `createWorker` option.
- * The string literal is read from the installed dist file and evaluated in an empty VM
- * context, so the bytes are exactly the ones the package ships.
+ * The string literal is read from the installed dist file and decoded (never evaluated) by
+ * decodeStringLiteral, so the bytes are exactly the ones the package ships.
  */
 function velaPinetsWorker(): Plugin {
     const VIRTUAL = 'virtual:vela-pinets-worker';

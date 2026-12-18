@@ -31,3 +31,4 @@ Branch: feat/security-hardening. CSP (audit M1) is deferred to the stock-data fe
 - L3: Fork remote: git@github.com:jeremiasperea/tradingview-casero.git (origin); upstream kept as `upstream`.
 - L4: Baseline e2e 38/39; test 28 failed once on live data and passed alone (flaky, upstream). After T2-T6: e2e 41/41 (+25c), npm audit 0 vulnerabilities.
 - L5: Open follow-ups: CSP (audit M1) moves to the stock-data feature; macro 20 MB cap path has no automated test (no unit runner).
+- L6: Independent verifier: S2-S8 pass (S9 confirmed by inline runs of 25c and the 403 Host check). Native review lineage review-0b819f112e577fc3 blocked twice by pi-host-relay-transport-failure (claude-bridge prompt-capture mismatch, 0 tokens); the single user-approved retry is used.
