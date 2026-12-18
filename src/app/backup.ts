@@ -5,10 +5,77 @@
 import { registerWidgetAction, type WidgetContext } from '@luxalgo/vela/plugin';
 import { Dialog } from '@luxalgo/vela/ui';
 import { VERSIONS, workspace } from './app';
+import { sanitize as sanitizeLibraryScript } from '../pine/library';
 import { appKeys, downloadText, pickFile, WORKSPACE_KEY } from './storage';
 import { confirmDialog, h } from './ui';
 
 const NEVER = new Set(['jsConsent']);
+
+// Every store a backup may restore, with the check applied before writing it. A check returns
+// the value to store, or undefined to drop it. Keys not listed here are never imported.
+type Check = (value: unknown) => unknown;
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const bool: Check = (v) => (typeof v === 'boolean' ? v : undefined);
+const strings: Check = (v) => (Array.isArray(v) ? v.filter(isStr) : undefined);
+const CONDITIONS = new Set(['cross', 'crossUp', 'crossDown', 'above', 'below']);
+const SORTS = new Set(['manual', 'name', 'change', 'price']);
+
+const STORES: Record<string, Check> = {
+    theme: (v) => (v === 'dark' || v === 'light' ? v : undefined),
+    editorOpen: bool,
+    notifyIndicatorAlerts: bool,
+    editorHeight: (v) => (isNum(v) ? v : undefined),
+    indicatorFavorites: strings,
+    editorDoc: (v) =>
+        isObj(v) && isStr(v.source) && isStr(v.name)
+            ? {
+                  name: v.name,
+                  source: v.source,
+                  language: v.language === 'pinets-js' ? 'pinets-js' : 'pine',
+                  ...(isStr(v.libId) ? { libId: v.libId } : {}),
+                  ...(isStr(v.linkedId) ? { linkedId: v.linkedId } : {}),
+              }
+            : undefined,
+    library: (v) => (Array.isArray(v) ? v.map(sanitizeLibraryScript).filter((s) => s !== null) : undefined),
+    alerts: (v) =>
+        Array.isArray(v)
+            ? v
+                  .filter((a) => isObj(a) && isStr(a.id) && isStr(a.symbol) && isNum(a.level) && CONDITIONS.has(a.condition as string))
+                  .map((a) => ({
+                      id: a.id,
+                      symbol: a.symbol,
+                      condition: a.condition,
+                      level: a.level,
+                      once: a.once === true,
+                      active: a.active === true,
+                      createdAt: isNum(a.createdAt) ? a.createdAt : Date.now(),
+                      ...(isNum(a.triggeredAt) ? { triggeredAt: a.triggeredAt } : {}),
+                      ...(isStr(a.note) ? { note: a.note } : {}),
+                  }))
+            : undefined,
+    alertLog: (v) => (Array.isArray(v) ? v.filter((e) => isObj(e) && isNum(e.time) && isStr(e.text)).map((e) => ({ time: e.time, text: e.text })) : undefined),
+    watchlists: (v) => {
+        if (!isObj(v) || !Array.isArray(v.lists)) return undefined;
+        const lists = v.lists
+            .filter((l) => isObj(l) && isStr(l.id) && isStr(l.name) && Array.isArray(l.symbols))
+            .map((l) => ({ id: l.id, name: l.name, symbols: (l.symbols as unknown[]).filter(isStr) }));
+        if (!lists.length) return undefined;
+        return {
+            lists,
+            activeId: isStr(v.activeId) ? v.activeId : lists[0]!.id,
+            favorites: strings(v.favorites) ?? [],
+            sort: SORTS.has(v.sort as string) ? v.sort : 'manual',
+        };
+    },
+};
+
+/** The value a backup may store under `key`, or undefined when the key or its value is not accepted. */
+export function acceptStore(key: string, value: unknown): unknown {
+    if (NEVER.has(key) || !Object.hasOwn(STORES, key)) return undefined;
+    return STORES[key]!(value);
+}
 
 export interface BackupFile {
     app: 'outliners-charts';
@@ -64,8 +131,8 @@ export function applyBackup(raw: unknown): string | null {
     const b = raw as BackupFile;
     for (const key of appKeys()) if (!NEVER.has(key)) localStorage.removeItem('oc.' + key);
     for (const [key, value] of Object.entries(b.data)) {
-        if (NEVER.has(key) || !/^[\w.-]+$/.test(key)) continue;
-        localStorage.setItem('oc.' + key, JSON.stringify(value));
+        const accepted = acceptStore(key, value);
+        if (accepted !== undefined) localStorage.setItem('oc.' + key, JSON.stringify(accepted));
     }
     if (b.workspace) localStorage.setItem(WORKSPACE_KEY, JSON.stringify(b.workspace));
     else localStorage.removeItem(WORKSPACE_KEY);

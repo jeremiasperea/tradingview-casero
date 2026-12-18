@@ -1,6 +1,6 @@
 // Outliners Charts — end-to-end suite (Playwright + the installed Google Chrome).
 // Every test starts from an empty browser profile against live public market data.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import {
     addNativeFromPicker,
@@ -485,6 +485,65 @@ test('23 · exportar e importar la configuración (copia de seguridad)', async (
     await indicatorByTitle(page, 'Mi primer indicador');
     const lib = await page.evaluate(() => JSON.parse(localStorage.getItem('oc.library') ?? '[]'));
     expect(lib.some((s: any) => s.name === 'Copia de prueba')).toBe(true);
+});
+
+test('23b · importar copia: solo claves conocidas y con forma válida', async ({ app }) => {
+    const { page } = app;
+    const file = 'tests/.output/backup-malicioso.json';
+    const crafted = {
+        app: 'outliners-charts',
+        kind: 'backup',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        appVersion: 'x',
+        workspace: null,
+        data: {
+            unknownKey: 'payload',
+            jsConsent: ['injected'],
+            theme: '<img src=x onerror=alert(1)>',
+            editorHeight: 'tall',
+            editorOpen: true,
+            notifyIndicatorAlerts: 'yes',
+            indicatorFavorites: ['n:rsi', 42, { bad: true }],
+            library: [
+                { name: 'Válido', source: '//@version=6\nindicator("V")\nplot(close)' },
+                { name: 'Sin código' },
+                'basura',
+            ],
+            alerts: [
+                { id: 'a1', symbol: 'BINANCE:BTCUSDT', condition: 'above', level: 1, once: true, active: false, createdAt: 1 },
+                { id: 'a2', symbol: 'BINANCE:BTCUSDT', condition: 'hack', level: 1 },
+            ],
+            alertLog: [{ time: 1, text: 'ok' }, { time: 'x', text: 1 }],
+            watchlists: { lists: 'no', activeId: 1 },
+        },
+    };
+    mkdirSync('tests/.output', { recursive: true });
+    writeFileSync(file, JSON.stringify(crafted));
+    await page.click('[data-action-id="oc.backup"]');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-testid="backup-import"]')]);
+    await chooser.setFiles(file);
+    await Promise.all([page.waitForEvent('load'), page.click('[data-testid="confirm-ok"]')]);
+    await waitReady(page);
+    const stored = await page.evaluate(() => {
+        const out: Record<string, unknown> = {};
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i)!;
+            if (k.startsWith('oc.')) out[k.slice(3)] = JSON.parse(localStorage.getItem(k)!);
+        }
+        return out;
+    });
+    expect(stored.unknownKey).toBeUndefined();
+    expect(stored.jsConsent).toBeUndefined();
+    expect(stored.theme).not.toBe('<img src=x onerror=alert(1)>');
+    expect(stored.editorHeight).not.toBe('tall');
+    expect(stored.editorOpen).toBe(true);
+    expect(stored.notifyIndicatorAlerts).not.toBe('yes');
+    expect(stored.indicatorFavorites).toEqual(['n:rsi']);
+    expect((stored.library as any[]).map((s) => s.name)).toEqual(['Válido']);
+    expect((stored.alerts as any[]).map((a) => a.id)).toEqual(['a1']);
+    expect(stored.alertLog).toEqual([{ time: 1, text: 'ok' }]);
+    expect((stored.watchlists as any)?.lists).not.toBe('no');
 });
 
 test('24 · verificación numérica de SMA, EMA y RSI (nativos y PineTS) contra una implementación independiente', async ({ app }) => {

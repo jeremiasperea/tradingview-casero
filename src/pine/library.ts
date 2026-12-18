@@ -23,7 +23,7 @@ export const libraryChanged = new Emitter<void>();
 
 let cache: LibraryScript[] | null = null;
 
-function sanitize(raw: unknown): LibraryScript | null {
+export function sanitize(raw: unknown): LibraryScript | null {
     const r = raw as Partial<LibraryScript> | null;
     if (!r || typeof r.source !== 'string' || typeof r.name !== 'string') return null;
     const now = Date.now();
