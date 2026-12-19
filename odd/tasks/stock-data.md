@@ -15,7 +15,7 @@ Research: Engram tradingview_casero/stock-data-research. Also closes audit M1 (C
 ## Tasks
 
 - T1 [S1, S2] worker — data912 proxy + BYMA source + intraday candles from polls — commits: 1ffe499 (server), c2fa8b1 (client+tests 40-42); e2e 45/45. Slice boundary: 783 lines, past ~400
-- T2 [S1, S3] worker — Alpaca proxy (.env key) + ALPACA source REST bars + live WS relay (Risk: item 2, credentials) — commit: pending
+- T2 [S1, S3] worker — Alpaca proxy (.env key) + ALPACA source REST bars + live WS relay (Risk: item 2, credentials) — commit: e4bc237; full suite 56/56 (US market closed: live path via snapshot)
 - T3 [S4] worker — CSP (Risk: item 2) — commit: c02e09d; combined suite 50/50
 - T4 [S5, S6] inline — watchlists + README + BYMA labels in src/app/status.ts PROVIDER map and src/watchlist/panel.ts venue/footer/suggestions; add *.swp to .gitignore — commit: 6af4568; combined suite 50/50
 
@@ -25,3 +25,4 @@ Research: Engram tradingview_casero/stock-data-research. Also closes audit M1 (C
 - L2: Markets: US and Argentina ("Ambos"). Standards: "ODD completo".
 - L3: "quiero algo gratuito y estas opciones hasta donde se se pagan" → plan Alpaca Basic + data912 approved ("Sí, arrancá").
 - L4: User .env verified with their own script: both ALPACA vars present, Alpaca HTTP 200 (paper key, IEX).
+- L5: Open: rerun Alpaca tests (a),(b) during US market hours to observe live IEX trades and confirm feed=iex avoids the 15-min SIP restriction.
