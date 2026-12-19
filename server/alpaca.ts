@@ -281,6 +281,8 @@ class AlpacaService {
         if (!this.configured) return send(503, { error: MISSING_KEY });
 
         if (path === '/stream') {
+            // A stream only makes sense for GET: HEAD would open an SSE relay that never ends.
+            if (req.method !== 'GET') return send(405, { error: 'Método no permitido' });
             const raw = q.get('symbols') ?? '';
             const symbols = raw ? raw.split(',') : [];
             if (!symbols.length || symbols.length > MAX_SYMBOLS || symbols.some((s) => !validTicker(s))) {
@@ -364,7 +366,8 @@ class Relay {
         this.write(listener, 'state', { state: this.state, message: this.message });
         req.on('close', () => this.detach(listener));
         this.ensureTimers();
-        if (!this.ws) this.connect();
+        // While a reconnect is waiting, a new browser must not bypass the backoff.
+        if (!this.ws && !this.retryTimer) this.connect();
         else if (this.authed && added.length) this.sendUpstream({ action: 'subscribe', trades: added });
         void this.sendSnapshots(listener, accepted);
     }

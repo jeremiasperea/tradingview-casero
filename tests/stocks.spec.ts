@@ -269,3 +269,8 @@ test('Alpaca · sin clave: el servidor no consulta Alpaca y la app lo explica', 
 });
 
 const MISSING_KEY = 'Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README) para ver acciones de EE. UU.';
+
+test('Alpaca · HEAD on the stream does not open a relay', async ({ request }) => {
+    const res = await request.head('/api/alpaca/stream?symbols=AAPL', { timeout: 5_000 });
+    expect([405, 503]).toContain(res.status());
+});
