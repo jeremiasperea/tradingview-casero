@@ -16,11 +16,12 @@ Research: Engram tradingview_casero/stock-data-research. Also closes audit M1 (C
 
 - T1 [S1, S2] worker — data912 proxy + BYMA source + intraday candles from polls — commits: 1ffe499 (server), c2fa8b1 (client+tests 40-42); e2e 45/45. Slice boundary: 783 lines, past ~400
 - T2 [S1, S3] worker — Alpaca proxy (.env key) + ALPACA source REST bars + live WS relay (Risk: item 2, credentials) — commit: pending
-- T3 [S4] inline/worker — CSP (Risk: item 2) — commit: pending
-- T4 [S5, S6] inline — watchlists + README + BYMA labels in src/app/status.ts PROVIDER map and src/watchlist/panel.ts venue/footer/suggestions; add *.swp to .gitignore — commit: pending
+- T3 [S4] worker — CSP (Risk: item 2) — commit: c02e09d; combined suite 50/50
+- T4 [S5, S6] inline — watchlists + README + BYMA labels in src/app/status.ts PROVIDER map and src/watchlist/panel.ts venue/footer/suggestions; add *.swp to .gitignore — commit: 6af4568; combined suite 50/50
 
 ## Log
 
 - L1: "esto es un proyecto publico que crear para tener un tradingview local propio, quiero hacer un fork para mi, revisar cosas de seguridad y seguir los estandares de calidad que siempre segimos, ademas por lo que conto quien lo creo usa binance para el tema de cripto, a mi me interesan acciones asi necesitamos extraerlas de algun lugar o hacer webscriping a traidingview"
 - L2: Markets: US and Argentina ("Ambos"). Standards: "ODD completo".
 - L3: "quiero algo gratuito y estas opciones hasta donde se se pagan" → plan Alpaca Basic + data912 approved ("Sí, arrancá").
+- L4: User .env verified with their own script: both ALPACA vars present, Alpaca HTTP 200 (paper key, IEX).
