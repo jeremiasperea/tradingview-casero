@@ -1,9 +1,11 @@
 // Real-time quotes for the watchlist and the price alerts, straight from the exchanges' public
 // endpoints (no API keys): Binance spot and USDⓈ-M futures (WebSocket miniTicker streams),
 // Coinbase Exchange (WebSocket ticker channel) and Hyperliquid (REST `metaAndAssetCtxs`
-// polling, one request per dex in use) and BYMA (data912's live panels through the local server,
-// src/market/byma.ts). Each source reconnects with exponential backoff.
+// polling, one request per dex in use), BYMA (data912's live panels through the local server,
+// src/market/byma.ts) and Alpaca (US stocks: the local server's relay of Alpaca's IEX stream,
+// src/market/alpaca.ts). Each source reconnects with exponential backoff.
 import { Emitter } from '../app/storage';
+import { alpacaStatus, alpacaTicker, onAlpacaConfig, onAlpacaState, watchQuotes } from './alpaca';
 import { bymaTicker, onBymaState, watchLive } from './byma';
 
 export interface Quote {
@@ -14,13 +16,13 @@ export interface Quote {
     time: number;
 }
 
-export type SourceId = 'binance' | 'binance-futures' | 'coinbase' | 'hyperliquid' | 'byma';
+export type SourceId = 'binance' | 'binance-futures' | 'coinbase' | 'hyperliquid' | 'byma' | 'alpaca';
 export type SourceState = 'idle' | 'connecting' | 'live' | 'error';
 
 export const quotes = new Map<string, Quote>();
 export const quoteChanged = new Emitter<Quote>();
 export const sourceChanged = new Emitter<void>();
-const states: Record<SourceId, SourceState> = { binance: 'idle', 'binance-futures': 'idle', coinbase: 'idle', hyperliquid: 'idle', byma: 'idle' };
+const states: Record<SourceId, SourceState> = { binance: 'idle', 'binance-futures': 'idle', coinbase: 'idle', hyperliquid: 'idle', byma: 'idle', alpaca: 'idle' };
 export const sourceStates = (): Readonly<Record<SourceId, SourceState>> => states;
 
 function setState(id: SourceId, s: SourceState): void {
@@ -306,6 +308,29 @@ function setByma(entries: Array<[string, string]>): void {
     }
 }
 
+// ── Alpaca (US stocks: IEX trades relayed by the local server, src/market/alpaca.ts) ──────
+
+onAlpacaState((s) => setState('alpaca', s));
+// Without a key the source stays idle; listeners (the watchlist's note) learn it here.
+onAlpacaConfig(() => sourceChanged.emit());
+let alpacaKey = '';
+let stopAlpaca: (() => void) | null = null;
+
+function setAlpaca(entries: Array<[string, string]>): void {
+    const symbols = new Map<string, string[]>(); // ticker → app symbols
+    for (const [ticker, symbol] of entries) symbols.set(ticker, [...(symbols.get(ticker) ?? []), symbol]);
+    const key = [...symbols.keys()].sort().join(',');
+    if (key === alpacaKey) return;
+    alpacaKey = key;
+    stopAlpaca?.();
+    stopAlpaca = null;
+    if (!symbols.size) return;
+    void alpacaStatus().catch(() => undefined);
+    stopAlpaca = watchQuotes(symbols.keys(), (q) => {
+        for (const s of symbols.get(q.symbol) ?? []) publish(s, q.price, q.changePct);
+    });
+}
+
 const demands = new Map<string, Set<string>>(); // consumer → symbols
 
 /** Declare which symbols a consumer (watchlist, alerts…) needs; the union is streamed. */
@@ -318,10 +343,16 @@ export function demand(consumer: string, symbols: Iterable<string>): void {
     const cb: Array<[string, string]> = [];
     const hl: Array<[string, string, string]> = [];
     const by: Array<[string, string]> = [];
+    const al: Array<[string, string]> = [];
     for (const sym of all) {
         const ticker = bymaTicker(sym);
         if (ticker) {
             by.push([ticker, sym]);
+            continue;
+        }
+        const us = alpacaTicker(sym);
+        if (us) {
+            al.push([us, sym]);
             continue;
         }
         const p = parseSymbol(sym);
@@ -332,6 +363,7 @@ export function demand(consumer: string, symbols: Iterable<string>): void {
         else if (p.source === 'hyperliquid') hl.push([p.dex ?? '', p.key, sym]);
     }
     setByma(by);
+    setAlpaca(al);
     binance.setSymbols(b);
     binanceFutures.setSymbols(bf);
     coinbase.setSymbols(cb);

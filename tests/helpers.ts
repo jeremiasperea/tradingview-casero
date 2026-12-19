@@ -37,9 +37,11 @@ export const test = base.extend<{ app: App }>({
         const allowed: RegExp[] = [];
         // Vela's symbol lists load coin logos from the Ledger icon CDN; coins without a logo answer
         // 404 (the list just shows a letter). Those are expected; any other 404 fails the test.
+        // The local Alpaca proxy answers 404 for a US ticker that does not exist (a «no está
+        // disponible» message by design).
         const unexpected404: string[] = [];
         page.on('response', (r) => {
-            if (r.status() === 404 && !/^https:\/\/crypto-icons\.ledger\.com\//.test(r.url())) unexpected404.push(r.url());
+            if (r.status() === 404 && !/^https:\/\/crypto-icons\.ledger\.com\//.test(r.url()) && !/^http:\/\/127\.0\.0\.1:\d+\/api\/alpaca\/bars\//.test(r.url())) unexpected404.push(r.url());
         });
         page.on('console', (m) => {
             if (m.type() === 'error') errors.push(m.text());

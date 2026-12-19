@@ -1,6 +1,7 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { alpacaData } from './server/alpaca.ts';
 import { bymaData } from './server/byma.ts';
 import { contentSecurityPolicy } from './server/csp.ts';
 import { macroData } from './server/macro.ts';
@@ -90,20 +91,29 @@ function velaPinetsWorker(): Plugin {
     };
 }
 
-export default defineConfig({
-    // macroData: M2 and exchange rates for ECONOMICS:/FX:/FX_IDC: symbols (server/macro.ts).
-    // bymaData: Argentine stocks and CEDEARs for BYMA: symbols, via data912 (server/byma.ts).
-    // contentSecurityPolicy: strict CSP <meta> for index.html, dev and build (server/csp.ts).
-    plugins: [velaPinetsWorker(), macroData(), bymaData(), contentSecurityPolicy()],
-    define: {
-        __APP_VERSION__: JSON.stringify(readVersion('./package.json')),
-        __PINETS_VERSION__: JSON.stringify(versionOf('pinets')),
-        __VELA_VERSION__: JSON.stringify(versionOf('@luxalgo/vela')),
-        __VELA_PINETS_VERSION__: JSON.stringify(versionOf('@luxalgo/vela-pinets')),
-        __MONACO_VERSION__: JSON.stringify(versionOf('monaco-editor')),
-    },
-    server: { port: 5173, strictPort: true, host: '127.0.0.1' },
-    preview: { port: 5173, strictPort: true, host: '127.0.0.1' },
-    worker: { format: 'es' },
-    build: { target: 'es2022', chunkSizeWarningLimit: 12000, sourcemap: false },
+export default defineConfig(({ mode }) => {
+    // Alpaca's key and secret: read here, on the server, from the git-ignored .env (a variable
+    // already set in the process environment wins, even when empty). Only the ALPACA_ prefix is
+    // loaded and only these two values reach server/alpaca.ts; without the VITE_ prefix Vite
+    // never exposes them to the browser bundle (import.meta.env).
+    const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'ALPACA_');
+    const alpaca = { keyId: env.ALPACA_KEY_ID?.trim() ?? '', secretKey: env.ALPACA_SECRET_KEY?.trim() ?? '' };
+    return {
+        // macroData: M2 and exchange rates for ECONOMICS:/FX:/FX_IDC: symbols (server/macro.ts).
+        // bymaData: Argentine stocks and CEDEARs for BYMA: symbols, via data912 (server/byma.ts).
+        // alpacaData: US stocks and ETFs for ALPACA: symbols, via Alpaca Basic (server/alpaca.ts).
+        // contentSecurityPolicy: strict CSP <meta> for index.html, dev and build (server/csp.ts).
+        plugins: [velaPinetsWorker(), macroData(), bymaData(), alpacaData(alpaca), contentSecurityPolicy()],
+        define: {
+            __APP_VERSION__: JSON.stringify(readVersion('./package.json')),
+            __PINETS_VERSION__: JSON.stringify(versionOf('pinets')),
+            __VELA_VERSION__: JSON.stringify(versionOf('@luxalgo/vela')),
+            __VELA_PINETS_VERSION__: JSON.stringify(versionOf('@luxalgo/vela-pinets')),
+            __MONACO_VERSION__: JSON.stringify(versionOf('monaco-editor')),
+        },
+        server: { port: 5173, strictPort: true, host: '127.0.0.1' },
+        preview: { port: 5173, strictPort: true, host: '127.0.0.1' },
+        worker: { format: 'es' },
+        build: { target: 'es2022', chunkSizeWarningLimit: 12000, sourcemap: false },
+    };
 });

@@ -7,6 +7,7 @@ import { withThreeDay } from './market/three-day';
 import { withFuturesStream } from './market/binance-futures';
 import { MacroProvider } from './market/macro';
 import { BymaProvider } from './market/byma';
+import { AlpacaProvider } from './market/alpaca';
 import { APP_FORMATTERS } from './app/number-format';
 import { registerHistoryAutoload } from './market/history';
 import { registerLocale } from '@luxalgo/vela/plugin';
@@ -77,6 +78,9 @@ const ws = new VelaWorkspace('#app', {
         // Argentine stocks and CEDEARs (BYMA:GGAL, BYMA:AAPL) from data912, through the local
         // server (server/byma.ts): daily history plus ~20 s live snapshots.
         byma: () => new BymaProvider(),
+        // US stocks and ETFs (ALPACA:AAPL) from Alpaca Basic (IEX feed), through the local server
+        // (server/alpaca.ts), which alone holds the key: REST bars plus a relayed live stream.
+        alpaca: () => new AlpacaProvider(),
     },
     // Both modes use the official, unmodified PineWorkerEngine; its worker is started inside
     // a sandboxed iframe (src/pine/sandbox.ts). One unit per language, so stopping a stuck

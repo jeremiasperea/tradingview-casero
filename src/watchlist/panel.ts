@@ -1,6 +1,7 @@
 // Watchlist side panel: lists, favorites, sorting, live price and 24 h change, click to chart.
 import { registerSidePanel, type WidgetContext } from '@luxalgo/vela/plugin';
 import { btn, confirmDialog, h, icon, promptDialog } from '../app/ui';
+import { ALPACA_MISSING_KEY, alpacaConfigured } from '../market/alpaca';
 import { fetchLive } from '../market/byma';
 import { demand, normalizeSymbol, parseSymbol, quoteChanged, quotes, sourceChanged, sourceStates, type Quote } from '../market/feed';
 import * as store from '../watchlist/store';
@@ -239,14 +240,14 @@ export function registerWatchlistPanel(): void {
                     h(
                         'div.oc-sources',
                         {},
-                        ...(['binance', 'binance-futures', 'coinbase', 'hyperliquid', 'byma'] as const).map((id) =>
-                            h(`span.oc-src.${st[id]}`, { title: `${id}: ${label[st[id]]}` }, h('span.oc-dot'), h('span', { text: { binance: 'Binance', 'binance-futures': 'Binance Perp', coinbase: 'Coinbase', hyperliquid: 'Hyperliquid', byma: 'BYMA' }[id] })),
+                        ...(['binance', 'binance-futures', 'coinbase', 'hyperliquid', 'byma', 'alpaca'] as const).map((id) =>
+                            h(`span.oc-src.${st[id]}`, { title: `${id}: ${label[st[id]]}` }, h('span.oc-dot'), h('span', { text: { binance: 'Binance', 'binance-futures': 'Binance Perp', coinbase: 'Coinbase', hyperliquid: 'Hyperliquid', byma: 'BYMA', alpaca: 'Alpaca' }[id] })),
                         ),
                     ),
                 );
-                // US stocks (ALPACA:) until that source exists: say why the rows have no price.
-                if (!Object.hasOwn(st, 'alpaca') && store.activeList().symbols.some((s) => /^ALPACA:/i.test(s))) {
-                    foot.append(h('div.oc-note', {}, icon('oc-alert'), h('span', { text: 'Acciones EE.UU. (Alpaca): fuente todavía no disponible en esta versión; estos símbolos no muestran precio.' })));
+                // US stocks (ALPACA:) without a key on the local server: say why the rows have no price.
+                if (alpacaConfigured() === false && store.activeList().symbols.some((s) => /^ALPACA:/i.test(s))) {
+                    foot.append(h('div.oc-note', {}, icon('oc-alert'), h('span', { text: `Acciones EE.UU. (Alpaca): ${ALPACA_MISSING_KEY}` })));
                 }
                 if (store.activeList().symbols.some((s) => s.startsWith('HYPERLIQUID:xyz:'))) {
                     foot.append(h('div.oc-note', {}, icon('oc-alert'), h('span', { text: 'HIP-3: contratos perpetuos de Hyperliquid que siguen al activo; no son la cotización oficial del índice, acción o materia prima.' })));

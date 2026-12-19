@@ -87,24 +87,37 @@ y guarda las respuestas en caché.
 - data912 es un servicio **comunitario, sin garantía de disponibilidad (sin SLA)**. Si un ticker no
   existe, la app avisa que no está disponible.
 
-### EE. UU.: `ALPACA:<ticker>` vía Alpaca Basic (próximamente)
+### EE. UU.: `ALPACA:<ticker>` vía Alpaca Basic
 
 Acciones y ETF de EE. UU. (`ALPACA:AAPL`, `ALPACA:SPY`…) con el plan gratuito **Basic** de
-[Alpaca](https://alpaca.markets) (requiere una cuenta gratuita). Hasta que se incorpore esta fuente,
-la lista «Acciones EE.UU.» se muestra sin precios.
+[Alpaca](https://alpaca.markets) (requiere una cuenta gratuita; sirve una clave *paper*).
 
-- El plan gratuito usa el feed **IEX** en tiempo real: es una sola bolsa, así que el **volumen es
-  parcial** (una fracción del volumen total del mercado).
-- La clave y el secreto van en un archivo **`.env`** en la raíz del proyecto (ya está en
-  `.gitignore`, nunca lo subas al repositorio):
+1. Crea la cuenta en Alpaca y genera una clave de API (Key ID y Secret Key).
+2. Crea un archivo **`.env`** en la raíz del proyecto (ya está en `.gitignore`, nunca lo subas al
+   repositorio):
 
-  ```bash
-  ALPACA_KEY_ID=tu_key_id
-  ALPACA_SECRET_KEY=tu_secret_key
-  ```
+   ```bash
+   ALPACA_KEY_ID=tu_key_id
+   ALPACA_SECRET_KEY=tu_secret_key
+   ```
 
-  Solo los lee el servidor local; **nunca llegan al navegador**. Sin clave, los símbolos `ALPACA:`
-  muestran un aviso y el resto de la app funciona igual.
+3. Reinicia la app (`INICIAR.bat` o `npm run dev`).
+
+Solo los lee el servidor local (sin prefijo `VITE_`, así que Vite no los incluye en el código del
+navegador); **nunca llegan al navegador** ni aparecen en respuestas o mensajes de error. Sin clave,
+los símbolos `ALPACA:` muestran «Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README)»
+y el resto de la app funciona igual.
+
+- **Velas de 1 minuto a 1 mes** con historia desde 2016. Las velas intradía muestran la sesión
+  regular (9:30-16:00, hora de Nueva York); las diarias abren a las 00:00 de Nueva York.
+- **Precios en vivo** por el WebSocket de Alpaca, que el servidor local retransmite al navegador.
+  Con el mercado cerrado se muestra el último precio operado.
+- **Feed IEX**: es una sola bolsa, así que el **volumen es parcial** (una fracción del volumen
+  total del mercado) y algún precio puede diferir levemente del consolidado.
+- **Límites del plan Basic**: **30 símbolos en vivo** a la vez (los demás no reciben precio en
+  vivo), **200 consultas por minuto** (el servidor local se queda en 150 y reutiliza respuestas en
+  caché) y **una sola conexión en vivo por cuenta**: si otro programa usa la misma clave en vivo,
+  la app avisa y reintenta.
 
 ¿Prefieres construir tu propia versión desde cero? Usa el prompt para Claude Code de
 **[PROMPT-CLAUDE-CODE.md](PROMPT-CLAUDE-CODE.md)**.
