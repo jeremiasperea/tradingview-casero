@@ -15,6 +15,8 @@ interface State {
     activeId: string;
     favorites: string[];
     sort: SortMode;
+    /** Ids of the stock lists (SEEDED) this profile has already been offered once. */
+    seeded?: string[];
 }
 
 const CRYPTO = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'HYPEUSDT', 'ZECUSDT', 'DOGEUSDT', 'LINKUSDT', 'AVAXUSDT', 'ADAUSDT', 'TRXUSDT', 'SUIUSDT', 'BCHUSDT', 'DOTUSDT', 'LTCUSDT', 'NEARUSDT', 'AAVEUSDT', 'PEPEUSDT', 'ENAUSDT'].map((t) => `BINANCE:${t}`);
@@ -34,16 +36,41 @@ export const TRADITIONAL: Array<{ symbol: string; label: string }> = [
     { symbol: 'HYPERLIQUID:xyz:MSTR', label: 'Strategy (MSTR)' },
 ];
 
+/** Stock lists added after the first release. Profiles that predate them get each one appended
+ *  once (tracked in `State.seeded`), so a list the user deletes does not come back. */
+const SEEDED = (): WatchList[] => [
+    { id: 'us-stocks', name: 'Acciones EE.UU.', symbols: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'SPY', 'QQQ'].map((t) => `ALPACA:${t}`) },
+    // BYMA local stocks, then CEDEARs (all in data912's live panels).
+    { id: 'argentina', name: 'Argentina', symbols: ['GGAL', 'YPFD', 'PAMP', 'BMA', 'TXAR', 'ALUA', 'CEPU', 'TGSU2', 'LOMA', 'AAPL', 'MSFT', 'NVDA', 'MELI', 'KO', 'SPY', 'GOOGL'].map((t) => `BYMA:${t}`) },
+];
+
 const DEFAULTS = (): State => ({
     lists: [
         { id: 'crypto', name: 'Cripto principal', symbols: CRYPTO },
         { id: 'perps', name: 'Perpetuos', symbols: ['BINANCE:BTCUSDT.P', 'BINANCE:ETHUSDT.P', 'BINANCE:SOLUSDT.P', 'HYPERLIQUID:BTC', 'HYPERLIQUID:ETH', 'HYPERLIQUID:HYPE', 'COINBASE:BTC-USD', 'COINBASE:ETH-USD'] },
         { id: 'tradfi', name: 'Mercados tradicionales (HIP-3)', symbols: TRADITIONAL.map((t) => t.symbol) },
+        ...SEEDED(),
     ],
     activeId: 'crypto',
     favorites: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT'],
     sort: 'manual',
+    seeded: SEEDED().map((l) => l.id),
 });
+
+/** Append every SEEDED list not offered to this profile yet (unless it already has that id).
+ *  Returns whether the state changed. Never touches the user's lists, active list, favorites or sort. */
+function seed(s: State): boolean {
+    const done = new Set(Array.isArray(s.seeded) ? s.seeded : []);
+    let changed = !Array.isArray(s.seeded);
+    for (const l of SEEDED()) {
+        if (done.has(l.id)) continue;
+        done.add(l.id);
+        changed = true;
+        if (!s.lists.some((x) => x.id === l.id)) s.lists.push(l);
+    }
+    s.seeded = [...done];
+    return changed;
+}
 
 export const watchChanged = new Emitter<void>();
 let state: State | null = null;
@@ -51,10 +78,12 @@ let state: State | null = null;
 function get(): State {
     if (!state) {
         const s = load<State | null>('watchlists', null);
-        state = s && Array.isArray(s.lists) && s.lists.length ? s : DEFAULTS();
+        const stored = !!(s && Array.isArray(s.lists) && s.lists.length);
+        state = stored ? s! : DEFAULTS();
         state.favorites ??= [];
         state.sort ??= 'manual';
         if (!state.lists.some((l) => l.id === state!.activeId)) state.activeId = state.lists[0]!.id;
+        if (seed(state) && stored) save('watchlists', state);
     }
     return state;
 }
@@ -149,6 +178,8 @@ export function importWatchlists(raw: unknown): boolean {
     const s = raw as State | null;
     if (!s || !Array.isArray(s.lists) || !s.lists.every((l) => l && typeof l.name === 'string' && Array.isArray(l.symbols))) return false;
     state = { lists: s.lists, activeId: s.activeId, favorites: Array.isArray(s.favorites) ? s.favorites : [], sort: s.sort ?? 'manual' };
+    if (Array.isArray(s.seeded)) state.seeded = s.seeded.filter((x) => typeof x === 'string');
+    seed(state);
     commit();
     return true;
 }

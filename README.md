@@ -1,7 +1,7 @@
 # Outliners Charts
 
 Plataforma de gráficos personal y gratuita, hecha para uso propio y para un video de YouTube.
-Corre 100 % en tu computadora (sin cuentas, sin servidores propios, sin claves de API) y usa datos
+Corre 100 % en tu computadora (sin servidores propios; solo las acciones de EE. UU. vía Alpaca piden una cuenta gratuita y su clave) y usa datos
 públicos de mercado en tiempo real y datos macro oficiales.
 
 Está construida sobre proyectos de código abierto: **[Vela](https://velacharts.dev)** (motor de
@@ -69,6 +69,43 @@ npm run dev
   claro), también en la marca de agua del gráfico y en las capturas; paleta verde de la marca,
   tipografía Montserrat, favicon y pantalla de carga. Los logos están en `public/brand/`.
 
+## Acciones: Argentina (BYMA) y EE. UU. (Alpaca)
+
+La lista de seguimiento trae dos listas nuevas, **Argentina** y **Acciones EE.UU.** Si ya usabas la
+app, se agregan una sola vez al final de tus listas sin tocar las tuyas; si borras una, no vuelve.
+Ambas fuentes son gratuitas.
+
+### Argentina: `BYMA:<ticker>` vía data912
+
+Acciones locales (`BYMA:GGAL`, `BYMA:YPFD`…) y CEDEARs (`BYMA:AAPL`, `BYMA:SPY`…), con precios
+en pesos de [data912](https://data912.com). Sin cuenta ni clave: el servidor local consulta data912
+y guarda las respuestas en caché.
+
+- **No es tiempo real**: los precios son fotos del panel cada ~20 segundos.
+- **Historia solo diaria** (1D, 1S, 1M). Las velas intradía (1m, 1h…) se arman con los precios
+  consultados desde que abriste el gráfico: antes de eso no hay historia intradía.
+- data912 es un servicio **comunitario, sin garantía de disponibilidad (sin SLA)**. Si un ticker no
+  existe, la app avisa que no está disponible.
+
+### EE. UU.: `ALPACA:<ticker>` vía Alpaca Basic (próximamente)
+
+Acciones y ETF de EE. UU. (`ALPACA:AAPL`, `ALPACA:SPY`…) con el plan gratuito **Basic** de
+[Alpaca](https://alpaca.markets) (requiere una cuenta gratuita). Hasta que se incorpore esta fuente,
+la lista «Acciones EE.UU.» se muestra sin precios.
+
+- El plan gratuito usa el feed **IEX** en tiempo real: es una sola bolsa, así que el **volumen es
+  parcial** (una fracción del volumen total del mercado).
+- La clave y el secreto van en un archivo **`.env`** en la raíz del proyecto (ya está en
+  `.gitignore`, nunca lo subas al repositorio):
+
+  ```bash
+  ALPACA_KEY_ID=tu_key_id
+  ALPACA_SECRET_KEY=tu_secret_key
+  ```
+
+  Solo los lee el servidor local; **nunca llegan al navegador**. Sin clave, los símbolos `ALPACA:`
+  muestran un aviso y el resto de la app funciona igual.
+
 ¿Prefieres construir tu propia versión desde cero? Usa el prompt para Claude Code de
 **[PROMPT-CLAUDE-CODE.md](PROMPT-CLAUDE-CODE.md)**.
 
@@ -96,7 +133,7 @@ npm run typecheck   # TypeScript estricto
 npm run test:e2e    # Playwright con tu Google Chrome instalado (datos reales de mercado)
 ```
 
-Son 39 pruebas de punta a punta contra datos reales: carga y tiempo real (spot y perpetuos), las 15 temporalidades,
+Son 50 pruebas de punta a punta contra datos reales: carga y tiempo real (spot y perpetuos), las 15 temporalidades,
 indicadores, dibujos, editor y ejecución de Pine v5/v6, inputs, `request.security`, errores,
 datos que la app no tiene y valores enormes, M2 global con datos macro oficiales, biblioteca,
 persistencia, copia de seguridad, modo JavaScript aislado, «Adaptar con IA», alertas, estrategias,

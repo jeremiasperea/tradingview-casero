@@ -1,6 +1,7 @@
 // Watchlist side panel: lists, favorites, sorting, live price and 24 h change, click to chart.
 import { registerSidePanel, type WidgetContext } from '@luxalgo/vela/plugin';
 import { btn, confirmDialog, h, icon, promptDialog } from '../app/ui';
+import { fetchLive } from '../market/byma';
 import { demand, normalizeSymbol, parseSymbol, quoteChanged, quotes, sourceChanged, sourceStates, type Quote } from '../market/feed';
 import * as store from '../watchlist/store';
 
@@ -16,6 +17,8 @@ export function symbolParts(symbol: string): { name: string; venue: string } {
     const p = parseSymbol(symbol);
     const ticker = symbol.slice(symbol.indexOf(':') + 1);
     const label = store.labelOf(symbol);
+    if (/^BYMA:/i.test(symbol)) return { name: ticker, venue: 'BYMA' };
+    if (/^ALPACA:/i.test(symbol)) return { name: ticker, venue: 'EE.UU. · Alpaca' };
     if (!p) return { name: ticker, venue: '' };
     switch (p.source) {
         case 'binance':
@@ -45,6 +48,22 @@ function symbolIndex(ctx: WidgetContext): Suggestion[] {
     return out;
 }
 
+/** BYMA stocks and CEDEARs from data912's live panels (no enumeration in the provider). */
+let bymaIndex: Suggestion[] | null = null;
+let bymaLoading = false;
+function loadBymaIndex(then: () => void): void {
+    if (bymaIndex || bymaLoading) return;
+    bymaLoading = true;
+    fetchLive().then(
+        (snap) => {
+            bymaIndex = [...snap.rows.values()].map((r) => ({ symbol: `BYMA:${r.symbol}`, text: `${r.symbol} ${r.kind === 'cedears' ? 'cedear' : 'acción argentina'} byma`.toLowerCase() }));
+            bymaLoading = false;
+            then();
+        },
+        () => (bymaLoading = false), // retried on the next keystroke
+    );
+}
+
 export function registerWatchlistPanel(): void {
     // Keep the feed subscribed to every list from the start (alerts may also rely on it).
     const sync = (): void => demand('watchlist', store.allSymbols());
@@ -66,7 +85,7 @@ export function registerWatchlistPanel(): void {
             listSel.addEventListener('change', () => store.setActive(listSel.value));
             header.slot.append(listSel);
 
-            const addInput = h('input.oc-input', { type: 'search', placeholder: 'Agregar símbolo (BTC, ETH, GOLD…)', 'aria-label': 'Agregar símbolo', 'data-testid': 'watch-add' });
+            const addInput = h('input.oc-input', { type: 'search', placeholder: 'Agregar símbolo (BTC, GOLD, GGAL…)', 'aria-label': 'Agregar símbolo', 'data-testid': 'watch-add' });
             const suggest = h('div.oc-suggest', { role: 'listbox' });
             const sortSel = h('select.oc-select', { 'aria-label': 'Ordenar' });
             for (const [v, t] of [['manual', 'Orden manual'], ['name', 'Nombre'], ['change', '% cambio'], ['price', 'Precio']] as const) sortSel.append(h('option', { value: v, text: t }));
@@ -110,7 +129,8 @@ export function registerWatchlistPanel(): void {
                 const q = addInput.value.trim().toLowerCase();
                 suggest.replaceChildren();
                 if (q.length < 2) return;
-                const found = symbolIndex(ctx)
+                loadBymaIndex(() => addInput.value && addInput.dispatchEvent(new Event('input')));
+                const found = [...symbolIndex(ctx), ...(bymaIndex ?? [])]
                     .filter((s) => s.text.includes(q))
                     .sort((a, b) => Number(!a.text.startsWith(q)) - Number(!b.text.startsWith(q)) || a.text.length - b.text.length)
                     .slice(0, 30);
@@ -219,11 +239,15 @@ export function registerWatchlistPanel(): void {
                     h(
                         'div.oc-sources',
                         {},
-                        ...(['binance', 'binance-futures', 'coinbase', 'hyperliquid'] as const).map((id) =>
-                            h(`span.oc-src.${st[id]}`, { title: `${id}: ${label[st[id]]}` }, h('span.oc-dot'), h('span', { text: { binance: 'Binance', 'binance-futures': 'Binance Perp', coinbase: 'Coinbase', hyperliquid: 'Hyperliquid' }[id] })),
+                        ...(['binance', 'binance-futures', 'coinbase', 'hyperliquid', 'byma'] as const).map((id) =>
+                            h(`span.oc-src.${st[id]}`, { title: `${id}: ${label[st[id]]}` }, h('span.oc-dot'), h('span', { text: { binance: 'Binance', 'binance-futures': 'Binance Perp', coinbase: 'Coinbase', hyperliquid: 'Hyperliquid', byma: 'BYMA' }[id] })),
                         ),
                     ),
                 );
+                // US stocks (ALPACA:) until that source exists: say why the rows have no price.
+                if (!Object.hasOwn(st, 'alpaca') && store.activeList().symbols.some((s) => /^ALPACA:/i.test(s))) {
+                    foot.append(h('div.oc-note', {}, icon('oc-alert'), h('span', { text: 'Acciones EE.UU. (Alpaca): fuente todavía no disponible en esta versión; estos símbolos no muestran precio.' })));
+                }
                 if (store.activeList().symbols.some((s) => s.startsWith('HYPERLIQUID:xyz:'))) {
                     foot.append(h('div.oc-note', {}, icon('oc-alert'), h('span', { text: 'HIP-3: contratos perpetuos de Hyperliquid que siguen al activo; no son la cotización oficial del índice, acción o materia prima.' })));
                 }

@@ -67,6 +67,8 @@ const STORES: Record<string, Check> = {
             activeId: isStr(v.activeId) ? v.activeId : lists[0]!.id,
             favorites: strings(v.favorites) ?? [],
             sort: SORTS.has(v.sort as string) ? v.sort : 'manual',
+            // Stock lists already offered once (src/watchlist/store.ts); absent in older backups.
+            seeded: strings(v.seeded),
         };
     },
 };
