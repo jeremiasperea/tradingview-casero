@@ -1,0 +1,59 @@
+<!doctype html>
+<!--
+  Pine sandbox document (loaded by src/pine/sandbox.ts in an iframe with sandbox="allow-scripts",
+  so it runs with an opaque origin). It is a separate same-origin file, not a srcdoc, so it does
+  NOT inherit the app's Content-Security-Policy and carries its own: no network, no styles, no
+  images; inline + eval scripts and blob: workers only, which the user-script engine needs.
+  The relay below boots the worker from the code the parent sends, relays messages both ways
+  and watches the heartbeat. Only messages from `parent` are accepted. Limits come with `boot`.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<script>
+let worker = null, booted = false, bootAt = 0, lastPong = 0, seq = 0, timer = 0, winStart = 0, winCount = 0;
+let limits = { hungMs: 25000, bootMs: 30000, maxMsgsPerSec: 2000 };
+const queue = [];
+const toParent = (m) => parent.postMessage(m, '*');
+const fail = (kind, message) => { clearInterval(timer); if (worker) worker.terminate(); worker = null; toParent({ __oc: kind, message }); };
+addEventListener('message', (e) => {
+  if (e.source !== parent) return;
+  const m = e.data || {};
+  if (m.__oc === 'boot') {
+    if (worker) return;
+    try {
+      if (m.limits && typeof m.limits === 'object') limits = { ...limits, ...m.limits };
+      const url = URL.createObjectURL(new Blob([m.code], { type: 'text/javascript' }));
+      worker = new Worker(url);
+      bootAt = Date.now(); lastPong = bootAt;
+      worker.onmessage = (ev) => {
+        const d = ev.data;
+        if (d && typeof d === 'object') {
+          if ('__ocPong' in d) { lastPong = Date.now(); return; }
+          if ('__ocBooted' in d) { booted = true; lastPong = Date.now(); toParent({ __oc: 'booted' }); return; }
+        }
+        const now = Date.now();
+        if (now - winStart >= 1000) { winStart = now; winCount = 0; }
+        if (++winCount > limits.maxMsgsPerSec) return fail('flood', '');
+        toParent({ __oc: 'from-worker', data: d });
+      };
+      worker.onerror = (ev) => {
+        const msg = String((ev && ev.message) || 'Error en el worker');
+        if (ev && ev.preventDefault) ev.preventDefault();
+        if (!booted) fail('boot-failed', msg); else toParent({ __oc: 'worker-warning', message: msg });
+      };
+      for (const q of queue.splice(0)) worker.postMessage(q);
+      timer = setInterval(() => {
+        if (!worker) return;
+        const now = Date.now();
+        if (!booted && now - bootAt > limits.bootMs) return fail('boot-failed', 'el motor no terminó de iniciar');
+        if (booted && now - lastPong > limits.hungMs) return fail('hung', '');
+        worker.postMessage({ __ocPing: ++seq });
+      }, 1000);
+    } catch (err) {
+      fail('boot-failed', String(err && err.message ? err.message : err));
+    }
+    return;
+  }
+  if (m.__oc === 'to-worker') { if (worker) worker.postMessage(m.data); else queue.push(m.data); }
+});
+toParent({ __oc: 'ready' });
+</script>

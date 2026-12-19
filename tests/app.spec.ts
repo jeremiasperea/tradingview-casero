@@ -1049,3 +1049,41 @@ test('42 · Argentina: un ticker inexistente avisa que no está disponible', asy
     await page.evaluate(() => window.__ws.active.setSymbol('BINANCE:ETHUSDT'));
     await waitLoaded(page, 'ETHUSDT');
 });
+
+// ── Seguridad ────────────────────────────────────────────────────────────────────────
+
+test('43 · CSP estricta: sin violaciones al cargar, cambiar de cripto y correr Pine', async ({ app }) => {
+    const { page } = app;
+    const consoleCsp: string[] = [];
+    page.on('console', (m) => {
+        if (/Content Security Policy/i.test(m.text())) consoleCsp.push(m.text());
+    });
+    // Init scripts run before any page script (and are not subject to the page CSP): reload so the
+    // listener also sees violations raised while the app boots.
+    await page.addInitScript(() => {
+        const w = window as unknown as { __cspViolations: string[] };
+        w.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', (e) => w.__cspViolations.push(`${e.effectiveDirective} ← ${e.blockedURI}`));
+    });
+    const res = await page.reload();
+    await waitReady(page);
+    const meta = await page.evaluate(() => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? null);
+    const policy = meta ?? (await res?.headerValue('content-security-policy')) ?? '';
+    const directive = (name: string): string => policy.split(';').map((d) => d.trim()).find((d) => d.startsWith(`${name} `)) ?? '';
+    expect(directive('object-src')).toBe("object-src 'none'");
+    expect(directive('script-src')).toMatch(/^script-src 'self'/);
+    expect(directive('script-src')).not.toContain("'unsafe-inline'");
+    expect(directive('script-src')).not.toContain("'unsafe-eval'");
+    expect(directive('frame-src')).toBe("frame-src 'self'");
+    expect(directive('connect-src')).toMatch(/^connect-src 'self' /);
+    expect(directive('connect-src')).not.toMatch(/(\s|^)\*(\s|$)|https:(\s|$)|wss:(\s|$)/);
+    // Crypto feeds of every provider, then the Pine editor running a script in the sandbox.
+    for (const sym of ['BINANCE:ETHUSDT', 'COINBASE:BTC-USD', 'HYPERLIQUID:HYPE']) {
+        await page.evaluate((s) => window.__ws.active.setSymbol(s), sym);
+        await waitLoaded(page, sym.split(':').slice(1).join(':'));
+    }
+    await runFromEditor(page, S.PASTED_V5, 'Squeeze y momentum (v5)');
+    await indicatorByTitle(page, 'Squeeze y momentum (v5)');
+    expect(await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations)).toEqual([]);
+    expect(consoleCsp).toEqual([]);
+});

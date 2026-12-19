@@ -2,10 +2,12 @@
 //
 // The official, unmodified @luxalgo/vela-pinets worker code (extracted at build time by the
 // `virtual:vela-pinets-worker` Vite plugin) runs as a Web Worker started INSIDE a sandboxed
-// iframe. What a script can reach from there:
+// iframe that loads public/oc-sandbox.html (a real same-origin file, not a srcdoc: a srcdoc
+// would inherit the app's strict CSP, which forbids the inline relay and the engine's eval).
+// What a script can reach from there:
 //   - no app storage, cookies or DOM: the iframe has an opaque origin (sandbox without
 //     `allow-same-origin`) and the worker inherits it;
-//   - no network: the iframe's CSP is `connect-src 'none'` (inherited by the blob worker), and
+//   - no network: oc-sandbox.html's CSP is `connect-src 'none'` (inherited by the blob worker), and
 //     PRELUDE also removes fetch/XHR/WebSocket/storage APIs inside the worker;
 //   - only the vela-pinets worker protocol to the main thread (bars in, models out);
 //     `request.security` data is fetched by the main thread's data providers, as usual.
@@ -31,16 +33,10 @@ const BOOT_MS = 30_000;
 /** A worker sending more messages than this within one second is flooding the app and is killed. */
 export const MAX_MSGS_PER_SEC = 2_000;
 
-const CSP = [
-    "default-src 'none'",
-    "script-src 'unsafe-inline' 'unsafe-eval' blob:",
-    'worker-src blob:',
-    "connect-src 'none'",
-    "img-src 'none'",
-    "style-src 'none'",
-    "font-src 'none'",
-    "form-action 'none'",
-].join('; ');
+/** The sandbox document (public/oc-sandbox.html): relay + its own CSP. */
+const SANDBOX_URL = '/oc-sandbox.html';
+/** Watchdog limits handed to the relay with the `boot` message. */
+const LIMITS = { hungMs: HUNG_MS, bootMs: BOOT_MS, maxMsgsPerSec: MAX_MSGS_PER_SEC };
 
 // Runs first inside the worker: strips network/storage/nested-worker capabilities and answers
 // the relay's heartbeat (consumed here, never seen by the vela-pinets worker code).
@@ -62,55 +58,6 @@ const PRELUDE = `(() => {
 })();
 `;
 const SUFFIX = `\n;self.postMessage({ __ocBooted: true });\n`;
-
-// Runs in the iframe: boots the worker from the code the parent sends, relays messages both
-// ways and watches the heartbeat. Only messages from `parent` are accepted.
-const RELAY = `
-let worker = null, booted = false, bootAt = 0, lastPong = 0, seq = 0, timer = 0, winStart = 0, winCount = 0;
-const queue = [];
-const toParent = (m) => parent.postMessage(m, '*');
-const fail = (kind, message) => { clearInterval(timer); if (worker) worker.terminate(); worker = null; toParent({ __oc: kind, message }); };
-addEventListener('message', (e) => {
-  if (e.source !== parent) return;
-  const m = e.data || {};
-  if (m.__oc === 'boot') {
-    try {
-      const url = URL.createObjectURL(new Blob([m.code], { type: 'text/javascript' }));
-      worker = new Worker(url);
-      bootAt = Date.now(); lastPong = bootAt;
-      worker.onmessage = (ev) => {
-        const d = ev.data;
-        if (d && typeof d === 'object') {
-          if ('__ocPong' in d) { lastPong = Date.now(); return; }
-          if ('__ocBooted' in d) { booted = true; lastPong = Date.now(); toParent({ __oc: 'booted' }); return; }
-        }
-        const now = Date.now();
-        if (now - winStart >= 1000) { winStart = now; winCount = 0; }
-        if (++winCount > ${MAX_MSGS_PER_SEC}) return fail('flood', '');
-        toParent({ __oc: 'from-worker', data: d });
-      };
-      worker.onerror = (ev) => {
-        const msg = String((ev && ev.message) || 'Error en el worker');
-        if (ev && ev.preventDefault) ev.preventDefault();
-        if (!booted) fail('boot-failed', msg); else toParent({ __oc: 'worker-warning', message: msg });
-      };
-      for (const q of queue.splice(0)) worker.postMessage(q);
-      timer = setInterval(() => {
-        if (!worker) return;
-        const now = Date.now();
-        if (!booted && now - bootAt > ${BOOT_MS}) return fail('boot-failed', 'el motor no terminó de iniciar');
-        if (booted && now - lastPong > ${HUNG_MS}) return fail('hung', '');
-        worker.postMessage({ __ocPing: ++seq });
-      }, 1000);
-    } catch (err) {
-      fail('boot-failed', String(err && err.message ? err.message : err));
-    }
-    return;
-  }
-  if (m.__oc === 'to-worker') { if (worker) worker.postMessage(m.data); else queue.push(m.data); }
-});
-toParent({ __oc: 'ready' });
-`;
 
 let workerCode: Promise<string> | null = null;
 function loadWorkerCode(): Promise<string> {
@@ -145,7 +92,7 @@ class SandboxedWorker implements WorkerLike {
         switch (m.__oc) {
             case 'ready':
                 void loadWorkerCode().then(
-                    (code) => this.iframe?.contentWindow?.postMessage({ __oc: 'boot', code }, '*'),
+                    (code) => this.iframe?.contentWindow?.postMessage({ __oc: 'boot', code, limits: LIMITS }, '*'),
                     (err: unknown) => this.failAll(`No se pudo cargar el motor de scripts: ${err instanceof Error ? err.message : String(err)}`),
                 );
                 return;
@@ -215,7 +162,7 @@ class SandboxedWorker implements WorkerLike {
         iframe.tabIndex = -1;
         iframe.title = `oc-sandbox-${this.language}`;
         iframe.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
-        iframe.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${CSP}"><script>${RELAY}<\/script>`;
+        iframe.src = SANDBOX_URL;
         this.iframe = iframe;
         this.booted = false;
         window.addEventListener('message', this.onWindowMessage);
