@@ -21,7 +21,7 @@ Research: Engram tradingview_casero/stock-data-research. Also closes audit M1 (C
 - T3 [S4] worker — CSP (Risk: item 2) — commit: c02e09d; combined suite 50/50
 - T4 [S5, S6] inline — watchlists + README + BYMA labels in src/app/status.ts PROVIDER map and src/watchlist/panel.ts venue/footer/suggestions; add *.swp to .gitignore — commit: 6af4568; combined suite 50/50
 
-- T5 [S7] worker — Alpaca extended hours in candles — commit: pending
+- T5 [S7] worker — Alpaca extended hours in candles — commit: see git log (feat(alpaca): include pre-market); stocks spec 14/14
 
 - T6 [S8] worker — BYMA auto-switch to daily with notice — commit: see git log (fix(byma)); tests 40-42b 4/4
 
