@@ -268,6 +268,139 @@ test('Alpaca · sin clave: el servidor no consulta Alpaca y la app lo explica', 
     await waitLoaded(page, 'ETHUSDT');
 });
 
+// ── Pre-market y after-hours (ETH) ──────────────────────────────────────────────────────
+
+const NY_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+/** New York wall clock of an instant: weekday and minute of the day. */
+function nyClock(t: number): { weekday: string; minute: number } {
+    const p = Object.fromEntries(NY_CLOCK.formatToParts(t).map((x) => [x.type, x.value]));
+    return { weekday: p.weekday!, minute: Number(p.hour) * 60 + Number(p.minute) };
+}
+const OPEN = 9 * 60 + 30;
+const CLOSE = 16 * 60;
+
+/** Bars of ALPACA:AAPL from the chart's Alpaca provider, in the given session (default: the chart's). */
+const feedBars = (page: Page, tf: string, n: number, session?: string): Promise<Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>> =>
+    page.evaluate(
+        async ([f, k, s]) => {
+            const session = s || window.__ws.chart.market.session;
+            // The provider receives the session exactly as the chart sends it (absent = regular).
+            const bars = (await window.__ws.chart.data.providerInstance('alpaca').getBars('AAPL', f, { limit: k, ...(session ? { session } : {}) })) as any[];
+            return bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+        },
+        [tf, n, session ?? ''] as const,
+    );
+
+const zones = (page: Page): Promise<{ pre: number; post: number } | null> =>
+    page.evaluate(() => {
+        const z = window.__ws.chart.renderer.get('sessionZones') as { pre?: unknown[]; post?: unknown[] } | null;
+        return z ? { pre: z.pre?.length ?? 0, post: z.post?.length ?? 0 } : null;
+    });
+
+function expectExtendedHours(times: number[], tf: string): void {
+    const clocks = times.map(nyClock);
+    expect(clocks.some((c) => c.minute < OPEN && !['Sat', 'Sun'].includes(c.weekday)), `${tf}: velas antes de las 9:30 NY`).toBe(true);
+    expect(clocks.some((c) => c.minute >= CLOSE && !['Sat', 'Sun'].includes(c.weekday)), `${tf}: velas desde las 16:00 NY`).toBe(true);
+    // Pre-market opens at 4:00 and after-hours ends at 20:00.
+    expect(clocks.every((c) => c.minute >= 4 * 60 && c.minute < 20 * 60), `${tf}: dentro de 4:00-20:00 NY`).toBe(true);
+}
+
+test('Alpaca · las velas de 1 hora y 5 minutos incluyen pre-market y after-hours, sombreados; RTH los quita', async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => window.__ws.active.setSymbol('ALPACA:AAPL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('60'));
+    await waitLoaded(page, 'AAPL', '60');
+    // The chart opens in the extended session (ETH) by default.
+    expect(await page.evaluate(() => window.__ws.active.shownSession)).toBe('extended');
+    expect(await page.evaluate(() => window.__ws.chart.market.session)).toBe('extended');
+
+    const hourly = await feedBars(page, '60', 300);
+    expect(hourly.length).toBeGreaterThan(100);
+    expectExtendedHours(
+        hourly.map((b) => b.time),
+        '1h',
+    );
+    // Pre- and after-market are shaded, so the regular session stays distinguishable.
+    await expect.poll(async () => ((await zones(page))?.pre ?? 0) > 0 && ((await zones(page))?.post ?? 0) > 0).toBe(true);
+
+    await page.evaluate(() => window.__ws.active.setTimeframe('5'));
+    await waitLoaded(page, 'AAPL', '5');
+    const fives = await feedBars(page, '5', 1000);
+    expect(fives.length).toBeGreaterThan(300);
+    expectExtendedHours(
+        fives.map((b) => b.time),
+        '5m',
+    );
+
+    // The RTH toggle: only 9:30-16:00 bars, and no pre/post shading.
+    const loadsBefore = await page.evaluate(() => window.__ocTest.loads.length);
+    await page.evaluate(() => window.__ws.active.setSession('regular'));
+    await expect.poll(() => page.evaluate((n) => window.__ocTest.loads.slice(n).some((l) => l.symbol.includes('AAPL') && l.timeframe === '5' && l.bars > 0), loadsBefore)).toBe(true);
+    expect(await page.evaluate(() => window.__ws.chart.market.session)).toBe('regular');
+    const regular = await feedBars(page, '5', 1000);
+    expect(regular.length).toBeGreaterThan(300);
+    expect(regular.every((b) => nyClock(b.time).minute >= OPEN && nyClock(b.time).minute < CLOSE)).toBe(true);
+    await expect.poll(() => zones(page)).toEqual({ pre: 0, post: 0 });
+    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+});
+
+test('Alpaca · las velas diarias no cambian con el horario extendido', async ({ app }) => {
+    const { page } = app;
+    await page.evaluate(() => window.__ws.active.setSymbol('ALPACA:AAPL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('D'));
+    await waitLoaded(page, 'AAPL', 'D');
+    const extended = await feedBars(page, 'D', 300, 'extended');
+    const regular = await feedBars(page, 'D', 300, 'regular');
+    expect(extended.length).toBeGreaterThan(200);
+    // One bar per trading day, stamped at 00:00 New York, the same in both sessions.
+    expect(extended).toEqual(regular);
+    for (const b of extended) {
+        const c = nyClock(b.time);
+        expect(c.minute).toBe(0);
+        expect(['Sat', 'Sun']).not.toContain(c.weekday);
+    }
+});
+
+test('Alpaca · un precio en vivo fuera de 9:30-16:00 mueve la vela intradía en ETH, no en RTH', async ({ app, request }) => {
+    const { page } = app;
+    // The newest hourly bar the server serves (the extended session: nothing filtered).
+    const served = (await (await request.get('/api/alpaca/bars/AAPL?tf=1Hour&limit=300')).json()) as { bars: number[][] };
+    const [lastTime, , , , lastClose] = served.bars.at(-1)!;
+    // An after-hours instant not before that bar: 16:30 New York of its day, or a minute into
+    // it when the bar is itself outside the regular session.
+    const clock = nyClock(lastTime!);
+    const time = clock.minute < OPEN || clock.minute >= CLOSE ? lastTime! + 60_000 : lastTime! + (16 * 60 + 30 - clock.minute) * 60_000;
+    expect(nyClock(time).minute >= CLOSE || nyClock(time).minute < OPEN).toBe(true);
+    const price = Math.round(lastClose! * 1.0123 * 100) / 100;
+    const quote = { symbol: 'AAPL', price, changePct: null, time, size: 7 };
+    // The relay answers that one trade (the app opens its stream at boot: route, then reload).
+    await page.route('**/api/alpaca/stream**', (route) =>
+        route.fulfill({
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store' },
+            body: `retry: 600000\n\nevent: state\ndata: {"state":"live","message":""}\n\nevent: quote\ndata: ${JSON.stringify(quote)}\n\n`,
+        }),
+    );
+    await page.reload();
+    await waitReady(page);
+    expect((await feedBars(page, '60', 300, 'extended')).at(-1)!.time).toBe(lastTime);
+    await feedBars(page, '60', 300, 'regular');
+    const received = (session: string): Promise<Array<{ time: number; close: number }>> =>
+        page.evaluate(async (s) => {
+            const got: Array<{ time: number; close: number }> = [];
+            const off = window.__ws.chart.data.providerInstance('alpaca').subscribe('AAPL', '60', (b: any) => got.push({ time: b.time, close: b.close }), { session: s });
+            await new Promise((r) => setTimeout(r, 3000));
+            off();
+            return got;
+        }, session);
+    const eth = await received('extended');
+    expect(eth.length).toBeGreaterThan(0);
+    expect(eth.at(-1)!.close).toBe(price);
+    expect(eth.at(-1)!.time).toBeLessThanOrEqual(time);
+    expect(eth.at(-1)!.time).toBeGreaterThan(time - 60 * 60_000);
+    expect(await received('regular')).toEqual([]);
+});
+
 const MISSING_KEY = 'Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README) para ver acciones de EE. UU.';
 
 test('Alpaca · HEAD on the stream does not open a relay', async ({ request }) => {

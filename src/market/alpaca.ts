@@ -3,8 +3,9 @@
 // which is the only place that holds the key.
 //
 // - Bars (1 minute to 1 month) come from Alpaca's history; 3-day bars are built from the daily
-//   ones. Intraday bars show the regular session (9:30-16:00 New York) unless the chart asks
-//   for the extended one; daily bars open at 00:00 New York, as Alpaca stamps them.
+//   ones. Intraday bars include pre-market and after-hours (IEX trades them from 8:00 to 17:00
+//   New York; the symbol declares 4:00-20:00) unless the chart asks for the regular session
+//   (RTH, 9:30-16:00). Daily bars are Alpaca's: the regular session, opening at 00:00 New York.
 // - Live prices arrive from the server's relay (Server-Sent Events on /api/alpaca/stream): the
 //   latest trade of each symbol at once (so a price shows with the market closed), then every
 //   IEX trade, batched every half second. One stream serves every chart and list; Alpaca Basic
@@ -136,8 +137,8 @@ async function loadBars(ticker: string, plan: Plan, range: BarRange): Promise<OH
     const params = new URLSearchParams({ tf: plan.tf });
     if (range.from !== undefined && Number.isFinite(range.from)) params.set('start', String(Math.max(HISTORY_START, Math.floor(range.from))));
     if (range.to !== undefined && Number.isFinite(range.to) && range.to < Date.now()) params.set('end', String(Math.max(HISTORY_START, Math.floor(range.to))));
-    // Room for what is dropped afterwards: 3-day grouping, and pre/after-market intraday bars.
-    const wanted = range.limit !== undefined ? range.limit * (plan.aggregate ? 3 : plan.step ? 3 : 1) : DEFAULT_LIMIT;
+    // Room for the 3-day grouping, which turns three daily bars into one.
+    const wanted = range.limit !== undefined ? range.limit * (plan.aggregate ? 3 : 1) : DEFAULT_LIMIT;
     params.set('limit', String(Math.min(MAX_LIMIT, Math.max(1, Math.ceil(wanted)))));
     if (params.has('start') && params.has('end') && Number(params.get('start')) > Number(params.get('end'))) return [];
     const res = await fetch(`/api/alpaca/bars/${encodeURIComponent(ticker)}?${params.toString()}`);
@@ -331,12 +332,14 @@ export class AlpacaProvider implements DataProvider {
         if (!plan) throw new DataUnavailableError({ reason: 'timeframe', symbol: `ALPACA:${ticker}`, timeframe, finest: '1', default: 'D' });
         try {
             if (!(await alpacaStatus())) throw new DataUnavailableError({ reason: 'symbol', symbol: `ALPACA:${ticker}` }, ALPACA_MISSING_KEY);
+            // Extended hours unless the chart asks for the regular session (the RTH toggle).
+            const rth = range.session === 'regular';
             let bars = await loadBars(ticker, plan, range);
-            if (plan.step && range.session !== 'extended' && range.session !== 'all') bars = bars.filter((b) => regular(b.time, plan.step));
+            if (plan.step && rth) bars = bars.filter((b) => regular(b.time, plan.step));
             if (plan.aggregate) bars = aggregate(bars, plan.aggregate);
             if (range.limit !== undefined && bars.length > range.limit) bars = bars.slice(-range.limit);
             const last = bars[bars.length - 1];
-            const id = `${ticker}|${timeframe}`;
+            const id = `${ticker}|${timeframe}|${rth ? 'regular' : 'extended'}`;
             if (last && (range.to === undefined || range.to >= Date.now() - DAY) && last.time >= (this.newest.get(id)?.time ?? -Infinity)) this.newest.set(id, { ...last });
             return bars;
         } catch (err) {
@@ -348,15 +351,17 @@ export class AlpacaProvider implements DataProvider {
         }
     }
 
-    subscribe(raw: string, timeframe: string, onBar: (bar: OHLCV) => void): () => void {
+    subscribe(raw: string, timeframe: string, onBar: (bar: OHLCV) => void, opts?: { session?: string }): () => void {
         const ticker = validTicker(raw);
         const plan = planOf(timeframe);
         if (!ticker || !plan) return () => undefined;
-        const id = `${ticker}|${timeframe}`;
+        const rth = opts?.session === 'regular';
+        const id = `${ticker}|${timeframe}|${rth ? 'regular' : 'extended'}`;
         const grid = plan.aggregate ? gridOf(plan.aggregate) : null;
         return watchQuotes([ticker], (q) => {
-            // Bars show the regular session: trades outside it (pre/after market) move no bar.
-            if (!regular(q.time)) return;
+            // Pre/after-market trades move the forming intraday bar, except in the regular
+            // session (RTH). Daily and coarser bars are Alpaca's regular-session ones.
+            if ((rth || !plan.step) && !regular(q.time)) return;
             const last = this.newest.get(id);
             if (!last || q.time < last.time) return;
             let bar: OHLCV;

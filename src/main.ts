@@ -60,6 +60,9 @@ const ws = new VelaWorkspace('#app', {
     symbol: 'BINANCE:BTCUSDT',
     timeframe: '240',
     bars: 3000,
+    // Markets with sessions (ALPACA: US stocks) open with pre- and after-market, shaded;
+    // the bottom bar's RTH toggle hides them. Crypto, BYMA and macro have no sessions.
+    session: 'extended',
     live: true,
     theme: THEME_IDS[mode],
     locale: 'es',
