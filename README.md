@@ -82,8 +82,8 @@ en pesos de [data912](https://data912.com). Sin cuenta ni clave: el servidor loc
 y guarda las respuestas en caché.
 
 - **No es tiempo real**: los precios son fotos del panel cada ~20 segundos.
-- **Historia solo diaria** (1D, 1S, 1M). Las velas intradía (1m, 1h…) se arman con los precios
-  consultados desde que abriste el gráfico: antes de eso no hay historia intradía.
+- **Solo temporalidades diarias o mayores** (1D, 1S, 1M). Si el gráfico está en una temporalidad
+  intradía (1m, 1h, 4h…), al abrir un símbolo BYMA pasa solo a 1D y muestra un aviso.
 - data912 es un servicio **comunitario, sin garantía de disponibilidad (sin SLA)**. Si un ticker no
   existe, la app avisa que no está disponible.
 
@@ -108,10 +108,16 @@ navegador); **nunca llegan al navegador** ni aparecen en respuestas o mensajes d
 los símbolos `ALPACA:` muestran «Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README)»
 y el resto de la app funciona igual.
 
-- **Velas de 1 minuto a 1 mes** con historia desde 2016. Las velas intradía muestran la sesión
-  regular (9:30-16:00, hora de Nueva York); las diarias abren a las 00:00 de Nueva York.
-- **Precios en vivo** por el WebSocket de Alpaca, que el servidor local retransmite al navegador.
-  Con el mercado cerrado se muestra el último precio operado.
+- **Velas de 1 minuto a 1 mes** con historia desde 2016. Las velas intradía incluyen el
+  **pre-market y el after-hours** además de la sesión regular (9:30-16:00, hora de Nueva York),
+  con el horario extendido sombreado; el botón de sesión de la barra inferior (RTH) los oculta.
+  En el feed IEX el horario extendido opera aproximadamente de 8:00 a 17:00 de Nueva York (no
+  hay operaciones de 4:00 a 8:00) y el after-hours suele tener pocas operaciones. Las velas
+  diarias, semanales y mensuales son las de Alpaca: precios de la sesión regular, abriendo a las
+  00:00 de Nueva York.
+- **Precios en vivo** por el WebSocket de Alpaca, que el servidor local retransmite al navegador;
+  también mueven la vela intradía en pre-market y after-hours (salvo en RTH). Con el mercado
+  cerrado se muestra el último precio operado.
 - **Feed IEX**: es una sola bolsa, así que el **volumen es parcial** (una fracción del volumen
   total del mercado) y algún precio puede diferir levemente del consolidado.
 - **Límites del plan Basic**: **30 símbolos en vivo** a la vez (los demás no reciben precio en
