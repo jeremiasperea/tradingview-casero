@@ -6,8 +6,10 @@
 //   trading day, like the crypto daily bars.
 // - data912's live panels are snapshots refreshed about every 20 s, not a realtime tape. They
 //   are polled every 20 s while a chart or a list needs them; the price updates the forming
-//   daily bar, and intraday bars (1 minute to 12 hours) are built here from those polls, so
-//   there is no intraday history from before the chart was opened.
+//   daily bar (its high and low also follow the prices seen since the app opened).
+// - data912 has no intraday history, so the provider serves daily bars and coarser only: an
+//   intraday timeframe (1 minute to 12 hours) is refused with the daily one as the fallback,
+//   the chart switches to 1D by itself and a notice says why (once per ticker and session).
 // - Whether a ticker is a stock or a CEDEAR is read from the live panels.
 import { DataUnavailableError, type BarRange, type DataProvider, type OHLCV, type ProviderInfo, type SymbolInfo } from '@luxalgo/vela';
 import { workspace } from '../app/app';
@@ -138,7 +140,7 @@ export function watchLive(fn: (snap: BymaSnapshot) => void): () => void {
     };
 }
 
-// ── Prices seen since the app opened (intraday bars) ────────────────────────────────────
+// ── Prices seen since the app opened (the forming day's high and low) ────────────────────────────────────
 
 interface Tick {
     time: number;
@@ -170,27 +172,6 @@ function record(snap: BymaSnapshot): void {
         const row = snap.rows.get(ticker);
         if (row) addTick(ticker, row, snap.at);
     }
-}
-
-/** Intraday bars from the recorded prices; volume is the rise in the day's volume. */
-function intradayBars(ticker: string, grid: Grid): OHLCV[] {
-    const out: OHLCV[] = [];
-    let prev: Tick | undefined;
-    for (const t of ticks.get(ticker) ?? []) {
-        const slot = grid.start(t.time);
-        const traded = prev && prev.volume !== null && t.volume !== null && t.volume >= prev.volume ? t.volume - prev.volume : 0;
-        const bar = out[out.length - 1];
-        if (bar && bar.time === slot) {
-            bar.high = Math.max(bar.high, t.price);
-            bar.low = Math.min(bar.low, t.price);
-            bar.close = t.price;
-            bar.volume = (bar.volume ?? 0) + traded;
-        } else {
-            out.push({ time: slot, open: t.price, high: t.price, low: t.price, close: t.price, volume: traded });
-        }
-        prev = t;
-    }
-    return out;
 }
 
 // ── Daily history ───────────────────────────────────────────────────────────────────────
@@ -285,6 +266,21 @@ function tellMissing(ticker: string, err: DataUnavailableError): void {
     window.setTimeout(() => workspace()?.toast(`${err.message}. Se sirven las acciones y los CEDEARs de BYMA, por ejemplo BYMA:GGAL o BYMA:AAPL.`, 'error', 12_000), 300);
 }
 
+const toldDaily = new Set<string>();
+
+/** Refuse an intraday timeframe with 1D as the fallback, and say why once per ticker and
+ *  session (after the chart's own short notice, which it shows on every switch). */
+function dailyOnly(ticker: string, timeframe: string): DataUnavailableError {
+    if (!toldDaily.has(ticker)) {
+        toldDaily.add(ticker);
+        window.setTimeout(
+            () => workspace()?.toast(`BYMA:${ticker}: data912 solo tiene historial diario, así que el gráfico pasó a 1D. Las temporalidades intradía no están disponibles para BYMA.`, 'info', 10_000),
+            300,
+        );
+    }
+    return new DataUnavailableError({ reason: 'timeframe', symbol: `BYMA:${ticker}`, timeframe, finest: 'D', default: 'D' });
+}
+
 export class BymaProvider implements DataProvider {
     info(): ProviderInfo {
         return { name: 'byma', displayName: 'BYMA (data912)', capabilities: { enumerate: false, stream: true, symbolInfo: true } };
@@ -315,7 +311,7 @@ export class BymaProvider implements DataProvider {
             session: '24x7',
             mintick: price && price < 10 ? 0.001 : 0.01,
             currency_code: 'ARS',
-            timeframes: { finest: '1', default: 'D' },
+            timeframes: { finest: 'D', default: 'D' },
         };
     }
 
@@ -325,16 +321,17 @@ export class BymaProvider implements DataProvider {
         try {
             grid = gridOf(timeframe);
         } catch {
-            throw new DataUnavailableError({ reason: 'timeframe', symbol: `BYMA:${ticker}`, timeframe, finest: '1', default: 'D' });
+            throw new DataUnavailableError({ reason: 'timeframe', symbol: `BYMA:${ticker}`, timeframe, finest: 'D', default: 'D' });
         }
         try {
+            // An unknown ticker is reported as such first, at any timeframe.
             const kind = await this.kindOf(ticker);
+            if (grid.approx < DAY) throw dailyOnly(ticker, timeframe);
             track(ticker);
-            if (grid.approx < DAY) return inRange(intradayBars(ticker, grid), range);
             const daily = withLiveDay(await loadHistory(kind, ticker), ticker);
             return inRange(grid.approx === DAY ? daily : aggregate(daily, grid), range);
         } catch (err) {
-            if (err instanceof DataUnavailableError) tellMissing(ticker, err);
+            if (err instanceof DataUnavailableError && err.reason !== 'timeframe') tellMissing(ticker, err);
             throw err;
         }
     }
@@ -347,7 +344,7 @@ export class BymaProvider implements DataProvider {
         } catch {
             return () => undefined;
         }
-        if (!ticker) return () => undefined;
+        if (!ticker || grid.approx < DAY) return () => undefined;
         track(ticker);
         let last: OHLCV | undefined;
         const emit = (bar: OHLCV | undefined): void => {
@@ -358,7 +355,6 @@ export class BymaProvider implements DataProvider {
         return watchLive((snap) => {
             const row = snap.rows.get(ticker);
             if (!row) return;
-            if (grid.approx < DAY) return emit(intradayBars(ticker, grid).at(-1));
             loadHistory(row.kind, ticker)
                 .then((history) => {
                     const daily = withLiveDay(history, ticker);

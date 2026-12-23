@@ -4,6 +4,7 @@
 import type { Vela } from '@luxalgo/vela';
 import { registerWidgetAction, registerWidgetAttachment, type WidgetContext } from '@luxalgo/vela/plugin';
 import { normalizeSymbol, publishFromChart } from '../market/feed';
+import { bymaTicker } from '../market/byma';
 import { isMacroProvider } from '../market/macro';
 
 const PROVIDER: Record<string, string> = {
@@ -81,6 +82,9 @@ export function registerStatus(): void {
                         lastBar = 0;
                     }),
                     chart.on('data:unavailable', (e) => {
+                        // BYMA refuses intraday with 1D as the fallback: the chart switches by itself
+                        // and src/market/byma.ts explains why, so this is not an error.
+                        if (e.reason === 'timeframe' && e.default && bymaTicker(e.symbol)) return;
                         const why = e.reason === 'timeframe' ? `la temporalidad no está disponible para ${e.symbol}${e.finest ? ` (mínima: ${e.finest})` : ''}` : `no hay datos para ${e.symbol} (${e.reason})`;
                         ctx.toast(`Datos no disponibles: ${why}`, 'error');
                     }),

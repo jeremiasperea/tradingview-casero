@@ -973,6 +973,10 @@ async function bymaLive(page: Page, ticker: string): Promise<BymaLiveRow | undef
     }, ticker);
 }
 
+/** Refusals other than the 4h → 1D switch a BYMA symbol makes when opened on the default 4h chart (S8). */
+const otherRefusals = (page: Page): Promise<unknown[]> =>
+    page.evaluate(() => window.__ocTest.unavailable.filter((e) => !((e as { reason: string; timeframe: string }).reason === 'timeframe' && (e as { timeframe: string }).timeframe === '240')));
+
 const loadedBars = (page: Page, symbol: string, timeframe: string): Promise<number> =>
     page.evaluate(([s, tf]) => Math.max(0, ...window.__ocTest.loads.filter((l) => l.symbol.includes(s!) && l.timeframe === tf).map((l) => l.bars)), [symbol, timeframe]);
 
@@ -998,11 +1002,12 @@ test('40 · Argentina: BYMA:GGAL con velas diarias y precio en vivo en la lista'
     await waitLoaded(page, 'GGAL', 'D');
     expect(await page.evaluate(() => window.__ws.chart.market.provider)).toBe('byma');
     expect(await loadedBars(page, 'GGAL', 'D')).toBeGreaterThan(200);
-    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+    expect(await otherRefusals(page)).toEqual([]);
 
-    // Intraday: built from the polled prices, so the chart opens with the current price.
+    // Intraday: data912 has daily history only, so the chart stays on 1D (see test 42b).
     await page.evaluate(() => window.__ws.active.setTimeframe('1'));
-    await waitLoaded(page, 'GGAL', '1');
+    await expect.poll(async () => (await otherRefusals(page)).length).toBeGreaterThan(0);
+    await expect.poll(async () => (await market(page)).timeframe).toBe('D');
 
     // The watchlist shows the live BYMA price (the same snapshot the proxy serves).
     await page.evaluate(() => {
@@ -1033,7 +1038,7 @@ test('41 · Argentina: un CEDEAR (BYMA:AAPL) carga su historia diaria', async ({
     // Weekly bars are aggregated from the daily history.
     await page.evaluate(() => window.__ws.active.setTimeframe('W'));
     await waitLoaded(page, 'AAPL', 'W');
-    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+    expect(await otherRefusals(page)).toEqual([]);
 });
 
 test('42 · Argentina: un ticker inexistente avisa que no está disponible', async ({ app, request }) => {
@@ -1048,6 +1053,39 @@ test('42 · Argentina: un ticker inexistente avisa que no está disponible', asy
     // The app keeps working: another symbol loads afterwards.
     await page.evaluate(() => window.__ws.active.setSymbol('BINANCE:ETHUSDT'));
     await waitLoaded(page, 'ETHUSDT');
+});
+
+test('42b · Argentina: en una temporalidad intradía pasa solo a diario y avisa por qué', async ({ app }) => {
+    const { page } = app;
+    const notice = page.locator('.vela-toast').filter({ hasText: 'data912 solo tiene historial diario' });
+    // The app opens on a 4h crypto chart.
+    expect((await market(page)).timeframe).toBe('240');
+
+    // Opening a BYMA symbol there switches the chart to daily bars and says why.
+    await page.evaluate(() => window.__ws.active.setSymbol('BYMA:GGAL'));
+    await expect.poll(async () => (await market(page)).timeframe, { timeout: 30_000 }).toBe('D');
+    expect(await page.evaluate(() => window.__ws.active.timeframe)).toBe('D');
+    await waitLoaded(page, 'GGAL', 'D');
+    expect(await loadedBars(page, 'GGAL', 'D')).toBeGreaterThan(200);
+    await expect(notice).toBeVisible({ timeout: 10_000 });
+    await expect(notice).toContainText('BYMA:GGAL');
+    await expect(page.locator('.vela-toast').filter({ hasText: 'Datos no disponibles' })).toHaveCount(0);
+
+    // Picking an intraday timeframe on a BYMA symbol goes back to daily too.
+    const loadsBefore = await page.evaluate(() => window.__ocTest.loads.length);
+    await page.evaluate(() => window.__ws.active.setTimeframe('60'));
+    await expect.poll(() => page.evaluate((n) => window.__ocTest.loads.slice(n).some((l) => l.symbol.includes('GGAL') && l.timeframe === 'D' && l.bars > 200), loadsBefore), { timeout: 30_000 }).toBe(true);
+    expect((await market(page)).timeframe).toBe('D');
+    expect(await page.evaluate(() => window.__ws.active.timeframe)).toBe('D');
+
+    // Other sources are not affected: a crypto symbol keeps an intraday timeframe.
+    await page.evaluate(() => window.__ws.active.setSymbol('BINANCE:ETHUSDT'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('240'));
+    await waitLoaded(page, 'ETHUSDT', '240');
+    await page.waitForTimeout(1500);
+    expect((await market(page)).timeframe).toBe('240');
+    expect(await page.evaluate(() => window.__ws.active.timeframe)).toBe('240');
+    expect(await page.evaluate(() => window.__ocTest.unavailable.filter((e) => !String((e as { symbol: string }).symbol).includes('GGAL')))).toEqual([]);
 });
 
 // ── Seguridad ────────────────────────────────────────────────────────────────────────
