@@ -108,7 +108,8 @@ navegador); **nunca llegan al navegador** ni aparecen en respuestas o mensajes d
 los símbolos `ALPACA:` muestran «Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README)»
 y el resto de la app funciona igual.
 
-- **Velas de 1 minuto a 1 mes** con historia desde 2016. Las velas intradía incluyen el
+- **Velas de 1 minuto a 1 mes** con toda la historia que Alpaca tenga de cada ticker (la app no
+  impone una fecha de inicio; en el feed IEX, por ejemplo, AAPL empieza en julio de 2020). Las velas intradía incluyen el
   **pre-market y el after-hours** además de la sesión regular (9:30-16:00, hora de Nueva York),
   con el horario extendido sombreado; el botón de sesión de la barra inferior (RTH) los oculta.
   En el feed IEX el horario extendido opera aproximadamente de 8:00 a 17:00 de Nueva York (no
@@ -124,6 +125,37 @@ y el resto de la app funciona igual.
   vivo), **200 consultas por minuto** (el servidor local se queda en 150 y reutiliza respuestas en
   caché) y **una sola conexión en vivo por cuenta**: si otro programa usa la misma clave en vivo,
   la app avisa y reintenta.
+
+### Historia local (caché en disco)
+
+El servidor local guarda la historia de precios de cada acción que abres (`ALPACA:` y `BYMA:`) en
+una base SQLite propia, **`.cache/history.sqlite`** en la raíz del proyecto (ya está en
+`.gitignore`). Usa el SQLite que trae Node 22 (`node:sqlite`), sin dependencias nuevas; al
+arrancar Node muestra un aviso «SQLite is an experimental feature», que es esperable.
+
+- **Solo lo que ves**: un símbolo se guarda la primera vez que lo abres; no se descarga el mercado
+  entero.
+- **EE. UU.**: se guardan las velas de **1 minuto** (con pre-market y after-hours) y las
+  **diarias**, ajustadas por splits igual que el gráfico. Las demás temporalidades (3m a 12h, 1S,
+  1M) se arman a partir de ellas con los mismos cortes que usa Alpaca. El gráfico aparece enseguida
+  con lo necesario y, en segundo plano, el servidor completa la historia hacia atrás hasta la
+  primera vela que Alpaca tenga, un símbolo por vez y sin pasarse del límite de consultas (las
+  consultas del gráfico tienen prioridad). Si cierras la app a mitad de camino, continúa la próxima
+  vez. Después solo se piden las velas nuevas.
+- **Argentina**: se guarda la historia diaria completa de data912 y luego solo los días nuevos. Si
+  data912 no responde, se muestra la copia guardada.
+- **La vela en formación nunca se guarda** (el minuto o el día en curso): siempre se pide fresca.
+- **Splits**: una vez por sesión (y cada 12 horas) se comparan las últimas velas guardadas con las
+  de la fuente; si cambiaron (hubo un split), se descarta la historia de ese símbolo y se vuelve a
+  descargar, así nunca se mezclan precios ajustados y sin ajustar.
+- **Tamaño aproximado**: unos 60-80 MB por acción con velas de 1 minuto desde 2016 (AAPL en el
+  feed IEX, desde julio de 2020: unas 630 000 velas, unos 40 MB) y unos 120 KB por acción solo diaria.
+- **Se puede borrar cuando quieras**: con la app cerrada, borra la carpeta `.cache` y se vuelve a
+  armar sola. Si el archivo se daña, la app lo recrea; si la base no se puede usar, los gráficos
+  siguen funcionando directo contra la fuente.
+- Para ver el estado de un símbolo: <http://localhost:5173/api/history/status?symbol=ALPACA:AAPL>
+  (primera y última vela guardadas, cantidad de velas de 1 minuto y diarias, si la historia está
+  completa y cuántas consultas se hicieron a la fuente).
 
 ¿Prefieres construir tu propia versión desde cero? Usa el prompt para Claude Code de
 **[PROMPT-CLAUDE-CODE.md](PROMPT-CLAUDE-CODE.md)**.
@@ -149,6 +181,7 @@ Licencias: [docs/LICENCIAS.md](docs/LICENCIAS.md)
 
 ```bash
 npm run typecheck   # TypeScript estricto
+npm run test:unit   # pruebas unitarias de la historia local (node --test, sin red)
 npm run test:e2e    # Playwright con tu Google Chrome instalado (datos reales de mercado)
 ```
 

@@ -12,8 +12,13 @@
 // cached here for 20 s and every open chart and watchlist shares one copy; histories are cached
 // for 10 minutes (an unknown ticker too). A sliding one-minute budget keeps this server under
 // data912's limit whatever the browser asks; when it is spent, the last good copy is served.
+//
+// Histories are also kept in the local history cache (server/history.ts, SQLite): the closed days
+// are stored (only the new ones each time), a history refreshed less than 10 minutes ago is served
+// from it even after a restart, and when data912 fails the stored copy is served as `stale`.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import { BymaCache, countUpstream, historyDb, validBymaTicker } from './history.ts';
 import { readCapped, withHostSlot } from './macro.ts';
 
 const BASE = 'https://data912.com';
@@ -54,10 +59,7 @@ interface HistoryPayload {
 }
 
 /** One BYMA ticker as data912 writes it: GGAL, YPFD, BMA.D, BRK.B… */
-export function validTicker(raw: string): string | null {
-    const t = raw.trim().toUpperCase();
-    return t.length <= 10 && /^[A-Z0-9]+(?:\.[A-Z0-9]+)*$/.test(t) ? t : null;
-}
+export const validTicker = validBymaTicker;
 
 class Unavailable extends Error {}
 
@@ -157,6 +159,7 @@ export async function getLive(): Promise<LivePayload> {
 
 const histories = new Map<string, { at: number; payload?: HistoryPayload; missing?: string }>();
 const historyJobs = new Map<string, Promise<HistoryPayload>>();
+const stored = new BymaCache({ db: historyDb });
 
 export async function getHistory(kind: BymaKind, ticker: string): Promise<HistoryPayload> {
     const id = `${kind}/${ticker}`;
@@ -165,11 +168,22 @@ export async function getHistory(kind: BymaKind, ticker: string): Promise<Histor
         if (saved.missing) throw new Unavailable(saved.missing);
         return saved.payload!;
     }
+    if (!saved) {
+        // A history refreshed recently (before a restart too) is served from the local cache.
+        const local = stored.load(kind, ticker);
+        if (local && Date.now() - local.refreshedAt < HISTORY_TTL) {
+            const payload: HistoryPayload = { ticker, kind, updatedAt: new Date(local.refreshedAt).toISOString(), bars: local.bars };
+            remember(id, { at: local.refreshedAt, payload });
+            return payload;
+        }
+    }
     let job = historyJobs.get(id);
     if (!job) {
         job = (async () => {
             try {
+                countUpstream(`BYMA:${ticker}`, false);
                 const bars = parseHistory(await fetchJson(`/historical/${kind}/${encodeURIComponent(ticker)}`), ticker);
+                stored.save(kind, ticker, bars);
                 const payload: HistoryPayload = { ticker, kind, updatedAt: new Date().toISOString(), bars };
                 remember(id, { at: Date.now(), payload });
                 return payload;
@@ -186,6 +200,8 @@ export async function getHistory(kind: BymaKind, ticker: string): Promise<Histor
         return await job;
     } catch (err) {
         if (!(err instanceof Unavailable) && saved?.payload) return { ...saved.payload, stale: true };
+        const local = err instanceof Unavailable ? null : stored.load(kind, ticker);
+        if (local) return { ticker, kind, updatedAt: new Date(local.refreshedAt).toISOString(), stale: true, bars: local.bars };
         throw err;
     }
 }

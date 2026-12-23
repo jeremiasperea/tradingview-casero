@@ -22,7 +22,8 @@ const DAY = 24 * 60 * MIN;
 const TZ = 'America/New_York';
 const MAX_LIMIT = 10_000;
 const DEFAULT_LIMIT = 1000;
-const HISTORY_START = Date.UTC(2016, 0, 1);
+/** The earliest date asked: Alpaca itself decides where each ticker's history starts. */
+const HISTORY_START = Date.UTC(1990, 0, 1);
 
 /** `ALPACA:AAPL` → `AAPL`; null for any other symbol or a malformed ticker. */
 export function alpacaTicker(symbol: string): string | null {

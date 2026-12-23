@@ -18,6 +18,11 @@
 // Every request uses `feed=iex`: Basic only restricts SIP data in the latest 15 minutes, while
 // IEX is served in real time. IEX is a single exchange, so its volume is a fraction of the total.
 //
+// Bars go through the local history cache (server/history.ts): 1-minute and daily bars of every
+// ticker the user opens are stored in SQLite, other timeframes are aggregated from them, only
+// newer bars are asked upstream, and a background backfill walks each ticker back to the
+// earliest bar Alpaca returns, with the lower priority of the request budget below.
+//
 // Live prices: the browser cannot hold the key, so this server keeps ONE upstream WebSocket
 // (Basic allows one connection) only while some browser listens, reference-counts the symbols
 // of every listener (30 at most, Alpaca's Basic limit), reconnects with backoff and closes the
@@ -25,19 +30,19 @@
 // origin, so the Content-Security-Policy (`connect-src 'self'`) needs no change.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import { AlpacaCache, Busy, registerAlpacaCache, historyDb, validAlpacaTicker, type Bar, type FetchPage } from './history.ts';
 import { readCapped, withHostSlot } from './macro.ts';
 
 const REST = 'https://data.alpaca.markets';
 const STREAM = 'wss://stream.data.alpaca.markets/v2/iex';
 /** Upstream REST requests allowed per rolling minute (Basic allows 200). */
 const BUDGET_PER_MINUTE = 150;
+/** Part of that budget the background history backfill never takes (interactive priority). */
+const INTERACTIVE_RESERVE = 40;
 const TIMEOUT = 20_000;
 const MAX_SYMBOLS = 30;
 const MAX_LIMIT = 10_000;
 const DEFAULT_LIMIT = 1000;
-const MAX_PAGES = 3;
-/** Alpaca's free history starts in 2016. */
-const HISTORY_START = Date.UTC(2016, 0, 1);
 const RECENT_INTRADAY_TTL = 30_000;
 const RECENT_DAILY_TTL = 5 * 60_000;
 const PAST_TTL = 10 * 60_000;
@@ -58,12 +63,8 @@ export interface AlpacaConfig {
 }
 
 /** One US ticker as Alpaca writes it: AAPL, BRK.B, SPY… Upper case only. */
-export function validTicker(raw: string): string | null {
-    return raw.length <= 12 && /^[A-Z][A-Z0-9]{0,9}(?:\.[A-Z]{1,2})?$/.test(raw) ? raw : null;
-}
+export const validTicker = validAlpacaTicker;
 
-/** `[openTimeUtcMs, open, high, low, close, volume]`, ascending. */
-type Bar = [number, number, number, number, number, number];
 interface BarsPayload {
     ticker: string;
     timeframe: string;
@@ -95,9 +96,23 @@ class AlpacaService {
     private readonly barJobs = new Map<string, Promise<BarsPayload>>();
     private readonly snapshots = new Map<string, { at: number; snap: Snapshot | null }>();
     private readonly relay: Relay;
+    /** Price history: the local SQLite cache in front of the bars endpoint (server/history.ts). */
+    private readonly history: AlpacaCache;
 
     constructor(private readonly config: AlpacaConfig) {
         this.relay = new Relay(this);
+        this.history = new AlpacaCache({
+            db: historyDb,
+            fetchPage: this.fetchPage,
+            onInvalidate: (ticker) => {
+                for (const id of [...this.bars.keys()]) if (id.startsWith(`${ticker}|`)) this.bars.delete(id);
+            },
+        });
+        if (this.configured) {
+            registerAlpacaCache(this.history);
+            // Backfills left unfinished by a previous run continue shortly after start.
+            setTimeout(() => this.history.resume(), 5000).unref?.();
+        }
     }
 
     get configured(): boolean {
@@ -115,18 +130,21 @@ class AlpacaService {
         return JSON.stringify({ action: 'auth', key: this.config.keyId, secret: this.config.secretKey });
     }
 
-    private takeBudget(): boolean {
+    private takeBudget(background: boolean): boolean {
         const now = Date.now();
         while (this.spent.length && now - this.spent[0]! > 60_000) this.spent.shift();
-        if (this.spent.length >= BUDGET_PER_MINUTE) return false;
+        if (this.spent.length >= BUDGET_PER_MINUTE - (background ? INTERACTIVE_RESERVE : 0)) return false;
         this.spent.push(now);
         return true;
     }
 
-    private async fetchJson(path: string, params: Record<string, string>): Promise<{ status: number; body: unknown }> {
+    private async fetchJson(path: string, params: Record<string, string>, background = false): Promise<{ status: number; body: unknown }> {
         if (!this.configured) throw new NotConfigured(MISSING_KEY);
         const url = `${REST}${path}?${new URLSearchParams(params).toString()}`;
-        if (!this.takeBudget()) throw new Error('se alcanzó el límite de consultas a Alpaca por minuto');
+        if (!this.takeBudget(background)) {
+            if (background) throw new Busy('budget reserved for interactive requests');
+            throw new Error('se alcanzó el límite de consultas a Alpaca por minuto');
+        }
         return withHostSlot(url, async () => {
             const res = await fetch(url, {
                 headers: { 'APCA-API-KEY-ID': this.config.keyId, 'APCA-API-SECRET-KEY': this.config.secretKey, Accept: 'application/json' },
@@ -180,36 +198,33 @@ class AlpacaService {
 
     // ── Bars ──
 
-    private async download(ticker: string, timeframe: string, start: number, end: number, limit: number): Promise<Bar[]> {
-        const byTime = new Map<number, Bar>();
-        let token = '';
-        for (let page = 0; page < MAX_PAGES && byTime.size < limit; page++) {
-            const params: Record<string, string> = {
-                timeframe,
-                start: new Date(start).toISOString(),
-                end: new Date(end).toISOString(),
-                limit: String(Math.min(MAX_LIMIT, limit - byTime.size)),
-                feed: 'iex',
-                adjustment: 'split',
-                sort: 'desc',
-            };
-            if (token) params.page_token = token;
-            const { status, body } = await this.fetchJson(`/v2/stocks/${encodeURIComponent(ticker)}/bars`, params);
-            if (status === 404 || status === 422) throw new Unavailable(`ALPACA:${ticker} no está disponible (Alpaca no tiene ese ticker)`);
-            if (status !== 200 || !body || typeof body !== 'object') throw this.upstreamError(status, body);
-            const { bars, next_page_token } = body as { bars?: unknown; next_page_token?: unknown };
-            for (const r of Array.isArray(bars) ? (bars as Array<Record<string, unknown>>) : []) {
-                const time = typeof r?.t === 'string' ? Date.parse(r.t) : NaN;
-                const [o, h, l, c] = [positive(r.o), positive(r.h), positive(r.l), positive(r.c)];
-                if (!Number.isFinite(time) || o === null || h === null || l === null || c === null) continue;
-                const v = finite(r.v);
-                byTime.set(time, [time, o, Math.max(h, o, c), Math.min(l, o, c), c, v !== null && v >= 0 ? v : 0]);
-            }
-            token = typeof next_page_token === 'string' && /^[A-Za-z0-9+/=_-]{1,512}$/.test(next_page_token) ? next_page_token : '';
-            if (!token) break;
+    /** One page of `/v2/stocks/{ticker}/bars` (split-adjusted, IEX), for the history cache. */
+    private readonly fetchPage: FetchPage = async (ticker, timeframe, q, background) => {
+        const params: Record<string, string> = {
+            timeframe,
+            start: new Date(q.start).toISOString(),
+            end: new Date(q.end).toISOString(),
+            limit: String(q.limit),
+            feed: 'iex',
+            adjustment: 'split',
+            sort: q.sort,
+        };
+        if (q.pageToken) params.page_token = q.pageToken;
+        const { status, body } = await this.fetchJson(`/v2/stocks/${encodeURIComponent(ticker)}/bars`, params, background);
+        if (status === 404 || status === 422) throw new Unavailable(`ALPACA:${ticker} no está disponible (Alpaca no tiene ese ticker)`);
+        if (status !== 200 || !body || typeof body !== 'object') throw this.upstreamError(status, body);
+        const { bars, next_page_token } = body as { bars?: unknown; next_page_token?: unknown };
+        const out: Bar[] = [];
+        for (const r of Array.isArray(bars) ? (bars as Array<Record<string, unknown>>) : []) {
+            const time = typeof r?.t === 'string' ? Date.parse(r.t) : NaN;
+            const [o, h, l, c] = [positive(r.o), positive(r.h), positive(r.l), positive(r.c)];
+            if (!Number.isFinite(time) || o === null || h === null || l === null || c === null) continue;
+            const v = finite(r.v);
+            out.push([time, o, Math.max(h, o, c), Math.min(l, o, c), c, v !== null && v >= 0 ? v : 0]);
         }
-        return [...byTime.values()].sort((a, b) => a[0] - b[0]).slice(-limit);
-    }
+        const next = typeof next_page_token === 'string' && /^[A-Za-z0-9+/=_-]{1,512}$/.test(next_page_token) ? next_page_token : null;
+        return { bars: out, next };
+    };
 
     async getBars(ticker: string, timeframe: string, start: number | null, end: number | null, limit: number): Promise<BarsPayload> {
         if (!this.configured) throw new NotConfigured(MISSING_KEY);
@@ -223,8 +238,7 @@ class AlpacaService {
         if (!job) {
             job = (async () => {
                 try {
-                    const upTo = end ?? Date.now();
-                    const bars = await this.download(ticker, timeframe, start ?? HISTORY_START, upTo, limit);
+                    const bars = await this.history.bars(ticker, timeframe, start, end, limit);
                     // No bar at all over the whole history: ask whether the ticker exists.
                     if (!bars.length && start === null) {
                         const snap = (await this.getSnapshots([ticker])).get(ticker);
@@ -306,7 +320,7 @@ class AlpacaService {
             if (v === null || v === '') return null;
             if (!/^\d{1,13}$/.test(v)) return undefined;
             const n = Number(v);
-            return n >= HISTORY_START && n <= Date.now() + 24 * 60 * 60_000 ? n : undefined;
+            return n <= Date.now() + 24 * 60 * 60_000 ? n : undefined;
         };
         const start = time('start');
         const end = time('end');

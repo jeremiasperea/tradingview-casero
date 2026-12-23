@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { alpacaData } from './server/alpaca.ts';
 import { bymaData } from './server/byma.ts';
 import { contentSecurityPolicy } from './server/csp.ts';
+import { historyData } from './server/history.ts';
 import { macroData } from './server/macro.ts';
 
 const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
@@ -102,8 +103,10 @@ export default defineConfig(({ mode }) => {
         // macroData: M2 and exchange rates for ECONOMICS:/FX:/FX_IDC: symbols (server/macro.ts).
         // bymaData: Argentine stocks and CEDEARs for BYMA: symbols, via data912 (server/byma.ts).
         // alpacaData: US stocks and ETFs for ALPACA: symbols, via Alpaca Basic (server/alpaca.ts).
+        // historyData: local SQLite price-history cache (.cache/history.sqlite) and its status route
+        //   /api/history/status, used by the BYMA and ALPACA proxies (server/history.ts).
         // contentSecurityPolicy: strict CSP <meta> for index.html, dev and build (server/csp.ts).
-        plugins: [velaPinetsWorker(), macroData(), bymaData(), alpacaData(alpaca), contentSecurityPolicy()],
+        plugins: [velaPinetsWorker(), historyData(), macroData(), bymaData(), alpacaData(alpaca), contentSecurityPolicy()],
         define: {
             __APP_VERSION__: JSON.stringify(readVersion('./package.json')),
             __PINETS_VERSION__: JSON.stringify(versionOf('pinets')),

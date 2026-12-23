@@ -403,6 +403,85 @@ test('Alpaca · un precio en vivo fuera de 9:30-16:00 mueve la vela intradía en
 
 const MISSING_KEY = 'Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README) para ver acciones de EE. UU.';
 
+// ── Historia local (SQLite en .cache/history.sqlite) ────────────────────────────────────
+
+interface HistoryStatus {
+    symbol: string;
+    enabled: boolean;
+    earliest: number | null;
+    latest: number | null;
+    complete: boolean;
+    bars1m: number;
+    bars1d: number;
+    backfilling: boolean;
+    upstream: { interactive: number; background: number };
+}
+
+test('Historia local · ALPACA:AAPL queda guardado y una ventana ya guardada no vuelve a pedir velas a Alpaca', async ({ app, request }) => {
+    const { page } = app;
+    const status = async (symbol = 'ALPACA:AAPL'): Promise<HistoryStatus> => {
+        const res = await request.get(`/api/history/status?symbol=${encodeURIComponent(symbol)}`);
+        expect(res.status(), symbol).toBe(200);
+        return (await res.json()) as HistoryStatus;
+    };
+    // The status route validates the symbol like the other routes.
+    for (const bad of ['', 'AAPL', 'ALPACA:aapl', 'NASDAQ:AAPL', 'ALPACA:..%2Fx', 'BYMA:gg al']) {
+        const res = await request.get(`/api/history/status?symbol=${encodeURIComponent(bad)}`);
+        expect(res.status(), bad).toBe(400);
+        expect(((await res.json()) as { error: string }).error, bad).toBeTruthy();
+    }
+    expect((await request.get('/api/history/other')).status()).toBe(404);
+
+    // Opening the chart stores its bars.
+    await page.evaluate(() => window.__ws.active.setSymbol('ALPACA:AAPL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('D'));
+    await waitLoaded(page, 'AAPL', 'D');
+    await expect.poll(async () => (await status()).bars1d, { timeout: 60_000 }).toBeGreaterThan(200);
+    const first = await status();
+    expect(first.enabled).toBe(true);
+    expect(first.earliest).toBeLessThan(Date.UTC(2021, 0, 1));
+
+    // A past window of 1-minute bars; afterwards the same window in other timeframes comes from
+    // the cache: no new interactive upstream request.
+    const end = Date.now() - 3 * 60 * 60_000;
+    const start = end - 3 * 24 * 60 * 60_000;
+    const range = (tf: string, limit: number): string => `/api/alpaca/bars/AAPL?tf=${tf}&start=${start}&end=${end}&limit=${limit}`;
+    const one = await request.get(range('1Min', 10_000));
+    expect(one.status()).toBe(200);
+    const minutes = ((await one.json()) as { bars: number[][] }).bars;
+    expect(minutes.length).toBeGreaterThan(100);
+    expect((await status()).bars1m).toBeGreaterThanOrEqual(minutes.length);
+    const before = (await status()).upstream.interactive;
+    const served: Record<string, number[][]> = {};
+    for (const tf of ['5Min', '1Hour', '1Min']) {
+        const res = await request.get(range(tf, 9_999));
+        expect(res.status(), tf).toBe(200);
+        served[tf] = ((await res.json()) as { bars: number[][] }).bars;
+        expect(served[tf]!.length, tf).toBeGreaterThan(0);
+    }
+    expect((await status()).upstream.interactive).toBe(before);
+    expect(served['1Min']).toEqual(minutes);
+    // Hours are UTC clock hours aggregated from the stored minutes (Alpaca's own boundaries).
+    const hours = new Map<number, number[]>();
+    for (const [t, o, h, l, c, v] of minutes) {
+        const slot = Math.floor(t! / 3_600_000) * 3_600_000;
+        const b = hours.get(slot);
+        if (!b) hours.set(slot, [slot, o!, h!, l!, c!, v!]);
+        else hours.set(slot, [slot, b[1]!, Math.max(b[2]!, h!), Math.min(b[3]!, l!), c!, b[5]! + v!]);
+    }
+    const full = served['1Hour']!.filter(([t]) => t! >= start && t! + 3_600_000 <= end);
+    expect(full.length).toBeGreaterThan(0);
+    for (const bar of full) expect(bar).toEqual(hours.get(bar[0]!));
+
+    // The charts still render from the cache: 1 minute, 1 hour and daily.
+    for (const tf of ['1', '60', 'D']) {
+        await page.evaluate((f) => window.__ws.active.setTimeframe(f), tf);
+        await waitLoaded(page, 'AAPL', tf);
+        expect(await loadedBars(page, 'AAPL', tf), tf).toBeGreaterThan(50);
+    }
+    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+});
+
 test('Alpaca · HEAD on the stream does not open a relay', async ({ request }) => {
     const res = await request.head('/api/alpaca/stream?symbols=AAPL', { timeout: 5_000 });
     expect([405, 503]).toContain(res.status());

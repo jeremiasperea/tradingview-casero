@@ -1,4 +1,6 @@
 node_modules/
+# Local price-history cache (server/history.ts); rebuildable, safe to delete.
+.cache/
 dist/
 tests/.output/
 tests/.report/
