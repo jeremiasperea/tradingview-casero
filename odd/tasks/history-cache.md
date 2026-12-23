@@ -14,7 +14,7 @@ Branch: feat/history-cache. Design notes: Engram odd/stock-data/tasks (merge ent
 
 ## Tasks
 
-- T1 [S1-S5] worker — SQLite cache for ALPACA (1m + 1D, backfill, incremental, aggregation, splits) and BYMA daily — commit: pending
+- T1 [S1-S5] worker — SQLite cache for ALPACA (1m + 1D, backfill, incremental, aggregation, splits) and BYMA daily — commits: a8dabd6, 44f40f4; unit 7/7, full suite 62/62
 - T2 [S6] explore — research free pre-2016 US daily source — commit: none (research)
 - T3 [S6] worker — integrate Tiingo daily history before Alpaca's first bar (key TIINGO_API_KEY in .env, server-only; split-only adjustment to match Alpaca; stitch + overlap check) — commit: pending; starts after T1 and once the user has the token
 
