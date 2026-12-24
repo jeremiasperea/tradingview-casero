@@ -28,3 +28,4 @@ Branch: feat/history-cache. Design notes: Engram odd/stock-data/tasks (merge ent
 - L6: User chose "Sí, sumamos Tiingo" for pre-2016 US daily history.
 - L7: T1 real backfill: Alpaca IEX returns AAPL daily and 1m only from 2020-07-27 (not 2016): 627,283 1m + 1,611 daily bars in 122 s, ~41 MB. So without Tiingo, US daily history starts mid-2020 on IEX. BYMA:GGAL 6,348 daily bars since 2001. No unit-level RED was observed for server/history.ts (written before its unit tests); e2e RED observed.
 - L8: Tiingo overlap (median close diff vs Alpaca): AAPL 0.045%, KO 0.026%, SPY 0.014%, BRK.B 0.028%. Request has no endDate (needs split factors after the seam; AAPL 4:1 on 2020-08-31).
+- L9: Verifier found S4 gap (split within 12 h of last check mixed prices); fixed d8d9b1e with RED->GREEN unit test; unit 18/18, stocks spec 16/16. Native review blocked by claude-bridge transport failure (not retried).
