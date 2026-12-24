@@ -883,7 +883,9 @@ export class AlpacaCache {
     /** Split check: the newest stored daily bars must still match upstream. */
     private verify(db: HistoryDb, ticker: string, sym: number): Promise<void> {
         const at = this.verified.get(ticker);
-        if (at !== undefined && this.now() - at < VERIFY_EVERY) return Promise.resolve();
+        // Re-check every 12 h and also on each new New York day, so a split that lands within
+        // 12 h of the last check is caught before the new session's bars are stored.
+        if (at !== undefined && this.now() - at < VERIFY_EVERY && nyMidnight(this.now()) === nyMidnight(at)) return Promise.resolve();
         let job = this.verifying.get(ticker);
         if (!job) {
             job = (async () => {

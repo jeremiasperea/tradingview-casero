@@ -286,6 +286,23 @@ test('a split upstream drops the cached history instead of mixing prices', async
     assert.deepEqual(dropped, ['AAPL']);
 });
 
+test('a split less than 12 h after the last check is still caught on the next trading day', async () => {
+    // Checked late on Tuesday (23:00 New York); the split shows up on Wednesday's session.
+    let now = Date.UTC(2025, 2, 12, 3, 0); // 2025-03-11 23:00 New York
+    const up = new FakeAlpaca();
+    up.d1 = days(Date.UTC(2024, 0, 2), now);
+    const db = tempDb();
+    const dropped: string[] = [];
+    const cache = new AlpacaCache({ db: getter(db), fetchPage: up.fetchPage, now: () => now, backfill: false, onInvalidate: (t) => dropped.push(t) });
+    await cache.bars('AAPL', '1Day', null, null, 1000);
+
+    now += 11 * 60 * MIN; // 2025-03-12 10:00 New York: under 12 h, but a new trading day
+    up.d1 = days(Date.UTC(2024, 0, 2), now, 0.25);
+    const daily = await cache.bars('AAPL', '1Day', null, null, 1000);
+    assert.deepEqual(dropped, ['AAPL']);
+    for (const b of daily) assert.equal(b[4], up.d1.find((u) => u[0] === b[0])![4]);
+});
+
 // ── Robustness ──────────────────────────────────────────────────────────────────────────
 
 test('a corrupt database file is recreated; an unusable path falls back to upstream', async () => {
