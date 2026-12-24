@@ -868,7 +868,14 @@ export class AlpacaCache {
 
     /** Builds the answer from stored bars (plus the forming `tail`); null when not covered. */
     private fromDb(db: HistoryDb, sym: number, tf: string, base: Base, start: number | null, upTo: number, limit: number, cov: Coverage, tail: readonly Bar[]): Bar[] | null {
-        const picked: Bar[] = []; // newest first
+        const out: Bar[] = []; // finished buckets, newest first
+        // Base bars of the current bucket only, newest first: a long window of 1-minute bars is
+        // never held whole in memory.
+        let pending: Bar[] = [];
+        const flush = (): void => {
+            if (pending.length) out.push(aggregate(pending.reverse(), tf)[0]!);
+            pending = [];
+        };
         let buckets = 0;
         let current = NaN;
         let stopped = false;
@@ -877,10 +884,11 @@ export class AlpacaCache {
             if (start !== null && slot < start) return false;
             if (slot !== current) {
                 if (buckets === limit) return false;
+                flush();
                 buckets++;
                 current = slot;
             }
-            picked.push(bar);
+            pending.push(bar);
             return true;
         };
         for (let i = tail.length - 1; i >= 0 && !stopped; i--) if (tail[i]![0] <= upTo && !take(tail[i]!)) stopped = true;
@@ -902,7 +910,8 @@ export class AlpacaCache {
             const need = start === null ? -Infinity : ceilBucket(tf, start);
             if (!cov.complete && cov.lo > need) return null;
         }
-        return aggregate(picked.reverse(), tf);
+        flush();
+        return out.reverse();
     }
 
     /** Split check: the newest stored daily bars must still match upstream. */

@@ -215,6 +215,31 @@ test('incremental updates only ask for bars after the stored coverage', async ()
     assert.deepEqual(up.calls, []);
 });
 
+test('cached windows longer than one database read equal aggregating every bar at once', async () => {
+    const now = Date.UTC(2025, 2, 12, 15, 30, 30);
+    const up = new FakeAlpaca();
+    // Uneven minutes and fractional volumes over about 5 weeks: several 5,000-row reads.
+    up.m1 = minutes(Date.UTC(2025, 1, 5), now - 30_000)
+        .filter((b) => (b[0] / MIN) % 7 !== 3)
+        .map((b) => [b[0], b[1], b[2], b[3], b[4], 0.1 + ((b[0] / MIN) % 13) / 7]);
+    up.d1 = days(Date.UTC(2010, 0, 4), now);
+    const cache = new AlpacaCache({ db: getter(tempDb()), fetchPage: up.fetchPage, now: () => now, pause: 0, busyWait: 0 });
+    await cache.bars('AAPL', '1Day', null, null, 10);
+    await cache.idle();
+    assert.equal(cache.status('AAPL').complete, true);
+    up.calls = [];
+    for (const tf of ['1Min', '5Min', '1Hour', '4Hour', '12Hour', '1Day', '1Week', '1Month']) {
+        const all = aggregate(baseOf(tf) === '1Min' ? up.m1 : up.d1, tf);
+        for (const start of [null, Date.UTC(2025, 1, 10, 3, 7)]) {
+            for (const limit of [1, 37, 10_000]) {
+                const expected = all.filter((b) => start === null || b[0] >= start).slice(-limit);
+                assert.deepEqual(await cache.bars('AAPL', tf, start, null, limit), expected, `${tf} start=${start} limit=${limit}`);
+            }
+        }
+    }
+    assert.ok(up.calls.every((c) => c.q.sort === 'asc')); // only the forming bars came from upstream
+});
+
 // ── Backfill ────────────────────────────────────────────────────────────────────────────
 
 test('backfill reaches the earliest upstream bar, survives budget refusals and resumes after a restart', async () => {
