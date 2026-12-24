@@ -21,6 +21,10 @@
 //   - Splits: once per symbol every 12 hours the newest stored daily bars are compared with fresh
 //     upstream ones; if the prices moved (a split since they were stored) the symbol's cache is
 //     dropped and downloaded again, so adjusted and unadjusted prices never mix.
+//   - Pre-history: once a symbol's daily backfill is complete, an optional `Prehistory` source
+//     (server/tiingo.ts) may add split-adjusted daily bars strictly before Alpaca's first daily
+//     bar. Its state per symbol lives in `tiingo_state` (dropped with the symbol's bars) and its
+//     request counters in `tiingo_requests` / `tiingo_symbols`.
 // BYMA: stores data912's full daily history (one request returns all of it), adding only the new
 // closed days; a changed past (a corporate action applied retroactively) replaces the symbol.
 //
@@ -39,6 +43,7 @@ export type Base = '1Min' | '1Day';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+export const HOUR_MS = HOUR;
 /** The earliest date ever asked upstream: the source decides where history really starts. */
 export const HISTORY_EARLY = Date.UTC(1990, 0, 1);
 /** Bars per upstream page (Alpaca's maximum). */
@@ -225,6 +230,51 @@ CREATE TABLE IF NOT EXISTS bars_1d (
 ) WITHOUT ROWID;
 `;
 
+/** Pre-history tables: created on every open, so an existing cache keeps its bars. */
+const PREHISTORY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS tiingo_state (
+    symbol INTEGER PRIMARY KEY,    -- symbols.id
+    state TEXT NOT NULL,           -- 'pending', 'done', 'mismatch', 'limited' or 'unavailable'
+    earliest INTEGER,              -- first stored pre-history bar
+    bars INTEGER NOT NULL DEFAULT 0,
+    overlap REAL,                  -- median relative close difference against Alpaca
+    reason TEXT,                   -- why it is not done (never a secret)
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tiingo_requests (at INTEGER NOT NULL, ticker TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS tiingo_requests_at ON tiingo_requests (at);
+CREATE TABLE IF NOT EXISTS tiingo_symbols (
+    month TEXT NOT NULL,           -- 'YYYY-MM' (UTC)
+    ticker TEXT NOT NULL,
+    PRIMARY KEY (month, ticker)
+) WITHOUT ROWID;
+`;
+
+export type PrehistoryState = 'pending' | 'done' | 'mismatch' | 'limited' | 'unavailable';
+export interface PrehistoryRow {
+    state: PrehistoryState;
+    earliest: number | null;
+    bars: number;
+    overlap: number | null;
+    reason: string | null;
+    retryAt: number;
+    updatedAt: number;
+}
+/** Pre-history requests made recently, for the source's limits. */
+export interface PrehistoryUsage {
+    /** Requests in the last hour and the oldest of them. */
+    hour: number;
+    hourOldest: number | null;
+    /** Requests in the last 24 hours and the oldest of them. */
+    day: number;
+    dayOldest: number | null;
+    /** Distinct tickers asked this calendar month (UTC) and whether `ticker` is one of them. */
+    monthSymbols: number;
+    known: boolean;
+}
+const monthOf = (t: number): string => new Date(t).toISOString().slice(0, 7);
+
 export interface Coverage {
     lo: number;
     hi: number;
@@ -278,10 +328,11 @@ export class HistoryDb {
             db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
             const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
             if (version !== SCHEMA_VERSION) {
-                db.exec('DROP TABLE IF EXISTS bars_1m; DROP TABLE IF EXISTS bars_1d; DROP TABLE IF EXISTS coverage; DROP TABLE IF EXISTS symbols;');
+                db.exec('DROP TABLE IF EXISTS bars_1m; DROP TABLE IF EXISTS bars_1d; DROP TABLE IF EXISTS coverage; DROP TABLE IF EXISTS symbols; DROP TABLE IF EXISTS tiingo_state;');
                 db.exec(SCHEMA);
                 db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
             }
+            db.exec(PREHISTORY_SCHEMA);
             db.prepare('SELECT count(*) FROM coverage').get();
             return db;
         } catch (err) {
@@ -391,6 +442,13 @@ export class HistoryDb {
         );
     }
 
+    /** Up to `n` stored bars at or after `lower`, oldest first. */
+    rowsAsc(symbol: number, base: Base, lower: number, n: number): Bar[] {
+        return this.run((db) =>
+            (this.stmt(db, `SELECT t, o, h, l, c, v FROM ${TABLE[base]} WHERE symbol = ? AND t >= ? ORDER BY t LIMIT ?`).all(symbol, lower, n) as Array<Record<string, number>>).map(toBar),
+        );
+    }
+
     /** Every stored bar of a symbol, oldest first. */
     allRows(symbol: number, base: Base): Bar[] {
         return this.run((db) => (this.stmt(db, `SELECT t, o, h, l, c, v FROM ${TABLE[base]} WHERE symbol = ? ORDER BY t`).all(symbol) as Array<Record<string, number>>).map(toBar));
@@ -410,12 +468,115 @@ export class HistoryDb {
             try {
                 for (const table of Object.values(TABLE)) this.stmt(db, `DELETE FROM ${table} WHERE symbol = ?`).run(symbol);
                 this.stmt(db, 'DELETE FROM coverage WHERE symbol = ?').run(symbol);
+                // The pre-history goes with the bars: the next backfill asks for it again.
+                this.stmt(db, 'DELETE FROM tiingo_state WHERE symbol = ?').run(symbol);
                 db.exec('COMMIT');
             } catch (err) {
                 if (db.isTransaction) db.exec('ROLLBACK');
                 throw err;
             }
         });
+    }
+
+    // ── Pre-history (server/tiingo.ts) ──
+
+    prehistoryState(symbol: number): PrehistoryRow | null {
+        return this.run((db) => {
+            const r = this.stmt(db, 'SELECT state, earliest, bars, overlap, reason, retry_at, updated_at FROM tiingo_state WHERE symbol = ?').get(symbol) as
+                | { state: PrehistoryState; earliest: number | null; bars: number; overlap: number | null; reason: string | null; retry_at: number; updated_at: number }
+                | undefined;
+            return r
+                ? {
+                      state: r.state,
+                      earliest: r.earliest === null ? null : Number(r.earliest),
+                      bars: Number(r.bars),
+                      overlap: r.overlap === null ? null : Number(r.overlap),
+                      reason: r.reason,
+                      retryAt: Number(r.retry_at),
+                      updatedAt: Number(r.updated_at),
+                  }
+                : null;
+        });
+    }
+
+    setPrehistoryState(symbol: number, row: PrehistoryRow): void {
+        this.run((db) => this.writeState(db, symbol, row));
+    }
+
+    private writeState(db: DatabaseSync, symbol: number, row: PrehistoryRow): void {
+        this.stmt(db, 'INSERT OR REPLACE INTO tiingo_state (symbol, state, earliest, bars, overlap, reason, retry_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+            symbol,
+            row.state,
+            row.earliest,
+            row.bars,
+            row.overlap,
+            row.reason,
+            row.retryAt,
+            row.updatedAt,
+        );
+    }
+
+    /**
+     * Stores pre-history daily bars (all strictly before the stored ones), lowers the complete
+     * daily coverage to the first of them and records `row`, in one transaction. Refused (false)
+     * when the symbol's daily coverage is gone or incomplete (dropped meanwhile).
+     */
+    storePrehistory(symbol: number, bars: readonly Bar[], row: PrehistoryRow): boolean {
+        return this.run((db) => {
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                const cov = this.coverage(symbol, '1Day');
+                const first = this.stats(symbol, '1Day').earliest;
+                if (!cov?.complete || first === null || bars.some((b) => b[0] >= first)) {
+                    db.exec('ROLLBACK');
+                    return false;
+                }
+                const insert = this.stmt(db, 'INSERT OR REPLACE INTO bars_1d (symbol, t, o, h, l, c, v) VALUES (?, ?, ?, ?, ?, ?, ?)');
+                for (const b of bars) insert.run(symbol, b[0], b[1], b[2], b[3], b[4], b[5]);
+                if (bars.length && bars[0]![0] < cov.lo) this.stmt(db, "UPDATE coverage SET lo = ? WHERE symbol = ? AND base = '1Day'").run(bars[0]![0], symbol);
+                this.writeState(db, symbol, row);
+                db.exec('COMMIT');
+                return true;
+            } catch (err) {
+                if (db.isTransaction) db.exec('ROLLBACK');
+                throw err;
+            }
+        });
+    }
+
+    /** Counts one pre-history request for `ticker` at `at` (and forgets requests older than 2 days). */
+    tiingoRecord(ticker: string, at: number): void {
+        this.run((db) => {
+            this.stmt(db, 'INSERT INTO tiingo_requests (at, ticker) VALUES (?, ?)').run(at, ticker);
+            this.stmt(db, 'INSERT OR IGNORE INTO tiingo_symbols (month, ticker) VALUES (?, ?)').run(monthOf(at), ticker);
+            this.stmt(db, 'DELETE FROM tiingo_requests WHERE at < ?').run(at - 2 * 24 * HOUR);
+        });
+    }
+
+    tiingoUsage(ticker: string, now: number): PrehistoryUsage {
+        return this.run((db) => {
+            const win = (since: number): { n: number; oldest: number | null } => {
+                const r = this.stmt(db, 'SELECT count(*) AS n, min(at) AS oldest FROM tiingo_requests WHERE at > ? AND at <= ?').get(since, now) as { n: number; oldest: number | null };
+                return { n: Number(r.n), oldest: r.oldest === null ? null : Number(r.oldest) };
+            };
+            const hour = win(now - HOUR);
+            const day = win(now - 24 * HOUR);
+            const month = monthOf(now);
+            const symbols = this.stmt(db, 'SELECT count(*) AS n FROM tiingo_symbols WHERE month = ?').get(month) as { n: number };
+            const known = !!this.stmt(db, 'SELECT 1 AS x FROM tiingo_symbols WHERE month = ? AND ticker = ?').get(month, ticker);
+            return { hour: hour.n, hourOldest: hour.oldest, day: day.n, dayOldest: day.oldest, monthSymbols: Number(symbols.n), known };
+        });
+    }
+
+    /** Tickers of `source` whose pre-history is still to be fetched (pending or deferred). */
+    prehistoryPending(source: string): string[] {
+        return this.run((db) =>
+            (
+                this.stmt(db, "SELECT s.ticker AS ticker FROM symbols s JOIN tiingo_state p ON p.symbol = s.id WHERE s.source = ? AND p.state IN ('pending', 'limited') ORDER BY s.ticker").all(source) as Array<{
+                    ticker: string;
+                }>
+            ).map((r) => r.ticker),
+        );
     }
 
     /** Tickers of `source` whose backfill has not finished. */
@@ -497,6 +658,31 @@ export interface AlpacaCacheOptions {
     backfill?: boolean;
     /** Called when a symbol's cache is dropped (split detected). */
     onInvalidate?: (ticker: string) => void;
+    /** Daily bars before Alpaca's first one (server/tiingo.ts); none when absent. */
+    prehistory?: Prehistory;
+}
+
+/** A source of daily bars older than Alpaca's first daily bar. */
+export interface Prehistory {
+    /** Whether the source can be asked at all (its key is set). */
+    readonly configured: boolean;
+    /**
+     * Called once the symbol's daily backfill is complete. Fetches and stores the pre-history
+     * when it is still due; returns when to try again (deferred by a limit or a failure) or null.
+     * `current()` turns false when the symbol's cache was dropped meanwhile.
+     */
+    fill(db: HistoryDb, ticker: string, symbol: number, current: () => boolean): Promise<number | null>;
+}
+
+export interface PrehistoryStatus {
+    configured: boolean;
+    earliest: number | null;
+    bars: number;
+    state: PrehistoryState;
+    /** Median relative close difference against Alpaca on the overlap (null before the check). */
+    overlap: number | null;
+    /** Why the state is not 'done' (never a secret). */
+    reason: string | null;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -507,7 +693,8 @@ const byTime = (bars: Iterable<Bar>): Bar[] => {
 };
 
 export class AlpacaCache {
-    private readonly opts: Required<Omit<AlpacaCacheOptions, 'onInvalidate'>> & Pick<AlpacaCacheOptions, 'onInvalidate'>;
+    private readonly opts: Required<Omit<AlpacaCacheOptions, 'onInvalidate' | 'prehistory'>> & Pick<AlpacaCacheOptions, 'onInvalidate' | 'prehistory'>;
+    private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly queue: string[] = [];
     private running: string | null = null;
     private worker: Promise<void> | null = null;
@@ -745,6 +932,7 @@ export class AlpacaCache {
         try {
             const db = this.opts.db();
             if (db) for (const t of db.unfinished('alpaca')) this.ensureBackfill(t);
+            if (db && this.opts.prehistory?.configured) for (const t of db.prehistoryPending('alpaca')) this.ensureBackfill(t);
         } catch (err) {
             warn('resume', `could not resume backfills (${reason(err)})`);
         }
@@ -816,13 +1004,43 @@ export class AlpacaCache {
                 }
                 await sleep(this.opts.pause);
             }
+            // The daily history is complete: the pre-history source may extend it backwards.
+            if (base === '1Day') await this.prehistory(ticker, gen);
         }
         return did;
     }
 
+    private async prehistory(ticker: string, gen: number): Promise<void> {
+        const pre = this.opts.prehistory;
+        const db = this.opts.db();
+        if (!pre?.configured || !db || this.gen(ticker) !== gen) return;
+        const sym = db.symbolId('alpaca', ticker, true)!;
+        const retryAt = await pre.fill(db, ticker, sym, () => this.gen(ticker) === gen);
+        if (retryAt === null || this.retries.has(ticker)) return;
+        // Deferred (a limit or a failure): queue the symbol again when it is due.
+        const delay = Math.min(Math.max(retryAt - this.now(), 1000), 2 ** 31 - 1);
+        const timer = setTimeout(() => {
+            this.retries.delete(ticker);
+            this.ensureBackfill(ticker);
+        }, delay);
+        timer.unref?.();
+        this.retries.set(ticker, timer);
+    }
+
     /** What the status route reports for one ticker. */
     status(ticker: string): StatusBody {
-        return statusOf(this.opts.db(), [['alpaca', ticker]], `ALPACA:${ticker}`, this.backfilling(ticker));
+        const db = this.opts.db();
+        const body = statusOf(db, [['alpaca', ticker]], `ALPACA:${ticker}`, this.backfilling(ticker));
+        const configured = !!this.opts.prehistory?.configured;
+        const tiingo: PrehistoryStatus = { configured, earliest: null, bars: 0, state: configured ? 'pending' : 'unavailable', overlap: null, reason: null };
+        try {
+            const sym = db?.symbolId('alpaca', ticker, false) ?? null;
+            const row = db && sym !== null ? db.prehistoryState(sym) : null;
+            if (row) Object.assign(tiingo, { earliest: row.earliest, bars: row.bars, state: row.state, overlap: row.overlap, reason: row.reason });
+        } catch {
+            /* the bars part already reports the database as unavailable */
+        }
+        return { ...body, tiingo };
     }
 }
 
@@ -897,6 +1115,8 @@ export interface StatusBody {
     bars1d: number;
     backfilling: boolean;
     upstream: { interactive: number; background: number };
+    /** ALPACA: only: the Tiingo daily pre-history (server/tiingo.ts). */
+    tiingo?: PrehistoryStatus;
 }
 
 function statusOf(db: HistoryDb | null, keys: Array<[string, string]>, symbol: string, backfilling: boolean): StatusBody {
@@ -945,7 +1165,9 @@ function handler(req: IncomingMessage, res: ServerResponse): void {
     const ticker = m ? (m[1] === 'ALPACA' ? validAlpacaTicker(m[2]!) : validBymaTicker(m[2]!)) : null;
     if (!m || !ticker || (m[1] === 'BYMA' && ticker !== m[2])) return send(400, { error: 'Símbolo no válido (ALPACA:<TICKER> o BYMA:<TICKER>)' });
     if (m[1] === 'ALPACA') {
-        return send(200, alpacaCache ? alpacaCache.status(ticker) : statusOf(historyDb(), [['alpaca', ticker]], `ALPACA:${ticker}`, false));
+        // Without an Alpaca key nothing is backfilled, so Tiingo is never asked either.
+        const unused: PrehistoryStatus = { configured: false, earliest: null, bars: 0, state: 'unavailable', overlap: null, reason: null };
+        return send(200, alpacaCache ? alpacaCache.status(ticker) : { ...statusOf(historyDb(), [['alpaca', ticker]], `ALPACA:${ticker}`, false), tiingo: unused });
     }
     send(
         200,

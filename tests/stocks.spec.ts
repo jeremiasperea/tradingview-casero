@@ -167,6 +167,9 @@ test('Alpaca · rutas del proxy: validación estricta', async ({ request }) => {
         ['/api/alpaca/bars/AAPL?tf=7Min', 400],
         ['/api/alpaca/bars/AAPL', 400],
         ['/api/alpaca/bars/AAPL?tf=1Day&start=yesterday', 400],
+        // Dates before 1970 are negative; 1950 is the earliest accepted.
+        [`/api/alpaca/bars/AAPL?tf=1Day&start=${Date.UTC(1949, 11, 31)}`, 400],
+        ['/api/alpaca/bars/AAPL?tf=1Day&start=--5', 400],
         ['/api/alpaca/bars/AAPL?tf=1Day&limit=999999', 400],
         ['/api/alpaca/stream?symbols=aapl', 400],
         ['/api/alpaca/stream?symbols=' + Array.from({ length: 31 }, (_, i) => `A${String.fromCharCode(65 + (i % 26))}${i}`).join(','), 400],
@@ -415,6 +418,7 @@ interface HistoryStatus {
     bars1d: number;
     backfilling: boolean;
     upstream: { interactive: number; background: number };
+    tiingo: { configured: boolean; earliest: number | null; bars: number; state: string; overlap: number | null; reason: string | null };
 }
 
 test('Historia local · ALPACA:AAPL queda guardado y una ventana ya guardada no vuelve a pedir velas a Alpaca', async ({ app, request }) => {
@@ -479,6 +483,68 @@ test('Historia local · ALPACA:AAPL queda guardado y una ventana ya guardada no 
         await waitLoaded(page, 'AAPL', tf);
         expect(await loadedBars(page, 'AAPL', tf), tf).toBeGreaterThan(50);
     }
+    expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
+});
+
+test('Historia local · ALPACA:AAPL suma la historia diaria de Tiingo desde 1980 y la clave no llega al navegador', async ({ app, request }) => {
+    test.setTimeout(300_000);
+    const { page } = app;
+    // A Tiingo token is 40 hex characters: none may appear in an API answer or a served module.
+    const KEY = /\b[0-9a-f]{40}\b/;
+    const leaks: string[] = [];
+    page.on('response', async (r) => {
+        const url = r.url();
+        if (!url.startsWith('http://127.0.0.1') || url.includes('/api/alpaca/stream')) return;
+        const text = await r.text().catch(() => '');
+        if (KEY.test(text)) leaks.push(url);
+    });
+    const status = async (): Promise<HistoryStatus> => {
+        const res = await request.get('/api/history/status?symbol=ALPACA%3AAAPL');
+        expect(res.status()).toBe(200);
+        const text = await res.text();
+        expect(KEY.test(text)).toBe(false);
+        return JSON.parse(text) as HistoryStatus;
+    };
+
+    await page.evaluate(() => window.__ws.active.setSymbol('ALPACA:AAPL'));
+    await page.evaluate(() => window.__ws.active.setTimeframe('D'));
+    await waitLoaded(page, 'AAPL', 'D');
+    await expect.poll(async () => (await status()).tiingo.state, { timeout: 240_000, intervals: [2000] }).toBe('done');
+    const st = await status();
+    expect(st.tiingo.configured).toBe(true);
+    expect(new Date(st.tiingo.earliest!).getUTCFullYear()).toBe(1980);
+    expect(st.tiingo.bars).toBeGreaterThan(9000);
+    expect(st.tiingo.overlap!).toBeLessThan(0.01);
+    expect(st.earliest).toBe(st.tiingo.earliest);
+
+    // The chart's provider serves 1990 daily and weekly bars (split-adjusted: well under 1 USD).
+    const in1990 = await page.evaluate(async () => {
+        const provider = window.__ws.chart.data.providerInstance('alpaca');
+        const range = { from: Date.UTC(1990, 0, 1), to: Date.UTC(1990, 11, 31), limit: 400 };
+        const days = (await provider.getBars('AAPL', 'D', range)) as Array<{ time: number; close: number }>;
+        const weeks = (await provider.getBars('AAPL', 'W', range)) as Array<{ time: number; close: number }>;
+        return { days: days.map((b) => [b.time, b.close]), weeks: weeks.length };
+    });
+    expect(in1990.days.length).toBeGreaterThan(240);
+    for (const [t, c] of in1990.days) {
+        expect(new Date(t!).getUTCFullYear()).toBe(1990);
+        expect(c).toBeGreaterThan(0.05);
+        expect(c).toBeLessThan(2);
+    }
+    expect(in1990.weeks).toBeGreaterThan(48);
+    // A window before 1970 (negative times) is accepted and answered from the cache.
+    const sixties = await request.get(`/api/alpaca/bars/AAPL?tf=1Day&start=${Date.UTC(1950, 0, 1)}&end=${Date.UTC(1969, 11, 31)}&limit=10`);
+    expect(sixties.status()).toBe(200);
+    expect(((await sixties.json()) as { bars: unknown[] }).bars).toEqual([]);
+
+    // Neither the client env nor the served modules carry the variable or the key.
+    for (const mod of ['/@vite/env', '/@vite/client', '/src/main.ts', '/src/market/alpaca.ts', '/src/market/feed.ts']) {
+        const src = await page.evaluate(async (m) => (await fetch(m)).text(), mod);
+        expect(src, mod).not.toMatch(/TIINGO_[A-Z_]+["']?\s*:/);
+        expect(KEY.test(src), mod).toBe(false);
+    }
+    expect(KEY.test(await page.content())).toBe(false);
+    expect(leaks).toEqual([]);
     expect(await page.evaluate(() => window.__ocTest.unavailable)).toEqual([]);
 });
 

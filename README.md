@@ -126,6 +126,42 @@ y el resto de la app funciona igual.
   caché) y **una sola conexión en vivo por cuenta**: si otro programa usa la misma clave en vivo,
   la app avisa y reintenta.
 
+### Historia diaria antigua de EE. UU.: Tiingo (opcional)
+
+El feed IEX de Alpaca empieza en 2020 para la mayoría de los tickers. Para ver décadas de velas
+**diarias** (AAPL desde 1980, KO desde 1962, SPY desde 1993), la app puede completar los días
+anteriores a la primera vela de Alpaca con los datos de fin de día de
+[Tiingo](https://www.tiingo.com) (plan gratuito *Starter*).
+
+1. Crea una cuenta gratuita en Tiingo y copia tu token de API.
+2. Agrégalo al mismo **`.env`** y reinicia la app:
+
+   ```bash
+   TIINGO_API_KEY=tu_token
+   ```
+
+- **Solo uso personal**: los términos del plan gratuito permiten uso interno/personal; no
+  muestres ni compartas esos datos.
+- **Solo diario**: las velas de 1 minuto siguen empezando donde empieza Alpaca. Las semanales y
+  mensuales se arman con las diarias, así que también llegan hasta el inicio de Tiingo.
+- **Una consulta por ticker**: la primera vez que la historia diaria de un símbolo queda completa,
+  el servidor pide a Tiingo toda su historia en una sola consulta y la guarda en la historia local;
+  no vuelve a pedirla salvo que un split obligue a descargar el símbolo de nuevo.
+- **Ajuste por splits igual que Alpaca**: se usan los precios sin ajustar de Tiingo divididos por
+  los splits posteriores (no los precios «adj» de Tiingo, que además descuentan dividendos). Antes
+  de guardar, se comparan los cierres de los primeros 20 días de Alpaca con los de Tiingo: si la
+  mediana de la diferencia supera el 1 %, no se guarda nada de Tiingo para ese ticker y el estado
+  lo explica (`mismatch`). Medido: AAPL 0,05 %, KO 0,03 %, SPY 0,01 %, BRK.B 0,03 %.
+- **Costura y volumen**: Alpaca manda desde su primera vela; Tiingo solo llena los días
+  anteriores, sin días repetidos ni faltantes. El **volumen salta** en esa fecha: el de Tiingo es
+  el consolidado de todo el mercado y el de IEX es solo el de esa bolsa (mucho menor).
+- **Límites del plan gratuito**: 50 consultas por hora, 1000 por día y 500 símbolos distintos
+  por mes. El servidor las cuenta en la base local y nunca los supera: si llega a un límite, deja
+  el ticker en espera (`limited`) y lo retoma solo cuando se libera, aunque reinicies la app.
+- **El token nunca llega al navegador**: lo lee solo el servidor local y viaja únicamente en un
+  encabezado `Authorization` hacia Tiingo (nunca en una URL ni en mensajes de error). Sin
+  `TIINGO_API_KEY`, la historia de EE. UU. empieza donde empieza la de Alpaca, como antes.
+
 ### Historia local (caché en disco)
 
 El servidor local guarda la historia de precios de cada acción que abres (`ALPACA:` y `BYMA:`) en
@@ -149,13 +185,16 @@ arrancar Node muestra un aviso «SQLite is an experimental feature», que es esp
   de la fuente; si cambiaron (hubo un split), se descarta la historia de ese símbolo y se vuelve a
   descargar, así nunca se mezclan precios ajustados y sin ajustar.
 - **Tamaño aproximado**: unos 60-80 MB por acción con velas de 1 minuto desde 2016 (AAPL en el
-  feed IEX, desde julio de 2020: unas 630 000 velas, unos 40 MB) y unos 120 KB por acción solo diaria.
+  feed IEX, desde julio de 2020: unas 630 000 velas, unos 40 MB) y entre 120 KB y 1 MB por acción solo diaria (más con historia larga de Tiingo, p. ej. KO desde 1962).
 - **Se puede borrar cuando quieras**: con la app cerrada, borra la carpeta `.cache` y se vuelve a
   armar sola. Si el archivo se daña, la app lo recrea; si la base no se puede usar, los gráficos
   siguen funcionando directo contra la fuente.
 - Para ver el estado de un símbolo: <http://localhost:5173/api/history/status?symbol=ALPACA:AAPL>
   (primera y última vela guardadas, cantidad de velas de 1 minuto y diarias, si la historia está
-  completa y cuántas consultas se hicieron a la fuente).
+  completa y cuántas consultas se hicieron a la fuente). En `ALPACA:` incluye `tiingo`: si hay
+  token (`configured`), la primera vela y la cantidad de velas que aportó Tiingo, la diferencia
+  medida contra Alpaca (`overlap`) y el estado (`pending`, `done`, `mismatch`, `limited` o
+  `unavailable`, con el motivo en `reason`).
 
 ¿Prefieres construir tu propia versión desde cero? Usa el prompt para Claude Code de
 **[PROMPT-CLAUDE-CODE.md](PROMPT-CLAUDE-CODE.md)**.

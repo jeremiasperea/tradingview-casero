@@ -6,6 +6,7 @@ import { bymaData } from './server/byma.ts';
 import { contentSecurityPolicy } from './server/csp.ts';
 import { historyData } from './server/history.ts';
 import { macroData } from './server/macro.ts';
+import { configureTiingo } from './server/tiingo.ts';
 
 const SIMPLE_ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0' };
 
@@ -97,12 +98,16 @@ export default defineConfig(({ mode }) => {
     // already set in the process environment wins, even when empty). Only the ALPACA_ prefix is
     // loaded and only these two values reach server/alpaca.ts; without the VITE_ prefix Vite
     // never exposes them to the browser bundle (import.meta.env).
-    const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'ALPACA_');
+    // Tiingo's token (TIINGO_API_KEY, optional) follows the same rule: loaded here and handed only to
+    // server/tiingo.ts, which sends it in a request header and never writes it anywhere else.
+    const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), ['ALPACA_', 'TIINGO_']);
     const alpaca = { keyId: env.ALPACA_KEY_ID?.trim() ?? '', secretKey: env.ALPACA_SECRET_KEY?.trim() ?? '' };
+    configureTiingo({ apiKey: env.TIINGO_API_KEY?.trim() ?? '' });
     return {
         // macroData: M2 and exchange rates for ECONOMICS:/FX:/FX_IDC: symbols (server/macro.ts).
         // bymaData: Argentine stocks and CEDEARs for BYMA: symbols, via data912 (server/byma.ts).
-        // alpacaData: US stocks and ETFs for ALPACA: symbols, via Alpaca Basic (server/alpaca.ts).
+        // alpacaData: US stocks and ETFs for ALPACA: symbols, via Alpaca Basic (server/alpaca.ts);
+        //   daily history before Alpaca's first bar comes from Tiingo when its key is set (server/tiingo.ts).
         // historyData: local SQLite price-history cache (.cache/history.sqlite) and its status route
         //   /api/history/status, used by the BYMA and ALPACA proxies (server/history.ts).
         // contentSecurityPolicy: strict CSP <meta> for index.html, dev and build (server/csp.ts).

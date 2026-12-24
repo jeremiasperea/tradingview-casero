@@ -11,7 +11,7 @@
     "preview": "vite preview --port 5173 --strictPort",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test:e2e": "playwright test",
-    "test:unit": "node --test --experimental-strip-types tests/unit/history.unit.ts"
+    "test:unit": "node --test --experimental-strip-types tests/unit/history.unit.ts tests/unit/tiingo.unit.ts"
   },
   "dependencies": {
     "@fontsource-variable/montserrat": "5.3.1",

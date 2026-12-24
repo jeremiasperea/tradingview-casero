@@ -319,3 +319,5 @@ test('a corrupt database file is recreated; an unusable path falls back to upstr
     }
     assert.ok(warnings.some((w) => w.startsWith('[history] ')));
 });
+
+// The Tiingo pre-history tests run with this file (npm run test:unit runs only this entry point).

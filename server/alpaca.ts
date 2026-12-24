@@ -21,7 +21,9 @@
 // Bars go through the local history cache (server/history.ts): 1-minute and daily bars of every
 // ticker the user opens are stored in SQLite, other timeframes are aggregated from them, only
 // newer bars are asked upstream, and a background backfill walks each ticker back to the
-// earliest bar Alpaca returns, with the lower priority of the request budget below.
+// earliest bar Alpaca returns, with the lower priority of the request budget below. Daily history
+// before Alpaca's first bar (IEX starts in 2020 for most tickers) comes from Tiingo when its key
+// is set (server/tiingo.ts); dates back to 1950 are accepted for it.
 //
 // Live prices: the browser cannot hold the key, so this server keeps ONE upstream WebSocket
 // (Basic allows one connection) only while some browser listens, reference-counts the symbols
@@ -30,8 +32,9 @@
 // origin, so the Content-Security-Policy (`connect-src 'self'`) needs no change.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
-import { AlpacaCache, Busy, registerAlpacaCache, historyDb, validAlpacaTicker, type Bar, type FetchPage } from './history.ts';
+import { AlpacaCache, Busy, HISTORY_EARLY, registerAlpacaCache, historyDb, validAlpacaTicker, type Bar, type FetchPage } from './history.ts';
 import { readCapped, withHostSlot } from './macro.ts';
+import { tiingoFiller } from './tiingo.ts';
 
 const REST = 'https://data.alpaca.markets';
 const STREAM = 'wss://stream.data.alpaca.markets/v2/iex';
@@ -51,6 +54,8 @@ const MISSING_TTL = 10 * 60_000;
 const MAX_CACHED = 300;
 const FLUSH_EVERY = 500;
 const HEARTBEAT_EVERY = 25_000;
+/** The earliest `start`/`end` accepted from the browser (Tiingo's daily history reaches the 1960s). */
+const EARLIEST_QUERY = Date.UTC(1950, 0, 1);
 
 export const MISSING_KEY = 'Configurá ALPACA_KEY_ID y ALPACA_SECRET_KEY en .env (ver README) para ver acciones de EE. UU.';
 
@@ -104,6 +109,7 @@ class AlpacaService {
         this.history = new AlpacaCache({
             db: historyDb,
             fetchPage: this.fetchPage,
+            prehistory: tiingoFiller(),
             onInvalidate: (ticker) => {
                 for (const id of [...this.bars.keys()]) if (id.startsWith(`${ticker}|`)) this.bars.delete(id);
             },
@@ -200,9 +206,11 @@ class AlpacaService {
 
     /** One page of `/v2/stocks/{ticker}/bars` (split-adjusted, IEX), for the history cache. */
     private readonly fetchPage: FetchPage = async (ticker, timeframe, q, background) => {
+        // Alpaca has nothing before 1990 (older days come from Tiingo): never ask it for them.
+        if (q.end < HISTORY_EARLY) return { bars: [], next: null };
         const params: Record<string, string> = {
             timeframe,
-            start: new Date(q.start).toISOString(),
+            start: new Date(Math.max(q.start, HISTORY_EARLY)).toISOString(),
             end: new Date(q.end).toISOString(),
             limit: String(q.limit),
             feed: 'iex',
@@ -318,9 +326,9 @@ class AlpacaService {
         const time = (name: string): number | null | undefined => {
             const v = q.get(name);
             if (v === null || v === '') return null;
-            if (!/^\d{1,13}$/.test(v)) return undefined;
+            if (!/^-?\d{1,13}$/.test(v)) return undefined;
             const n = Number(v);
-            return n <= Date.now() + 24 * 60 * 60_000 ? n : undefined;
+            return n >= EARLIEST_QUERY && n <= Date.now() + 24 * 60 * 60_000 ? n : undefined;
         };
         const start = time('start');
         const end = time('end');
