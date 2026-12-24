@@ -32,6 +32,8 @@ const OVERLAP_DAYS = 20;
 const MIN_OVERLAP = 5;
 const MAX_OVERLAP_DIFF = 0.01;
 const RETRY_AFTER_FAILURE = 30 * 60_000;
+/** How long a request in flight keeps other servers off its ticker (longer than TIMEOUT). */
+const CLAIM_MS = 2 * 60_000;
 
 export interface TiingoLimits {
     hour: number;
@@ -182,10 +184,6 @@ export class TiingoFiller implements Prehistory {
 
     async fill(db: HistoryDb, ticker: string, sym: number, current: () => boolean): Promise<number | null> {
         if (!this.configured) return null;
-        const now = this.now();
-        const prev = db.prehistoryState(sym);
-        if (prev && (prev.state === 'done' || prev.state === 'mismatch' || prev.state === 'unavailable')) return null;
-        if (prev && prev.retryAt > now) return prev.retryAt;
         const row = (state: PrehistoryRow['state'], extra: Partial<PrehistoryRow> = {}): PrehistoryRow => ({
             state,
             earliest: null,
@@ -201,15 +199,27 @@ export class TiingoFiller implements Prehistory {
             return retryAt || null;
         };
 
-        const tt = tiingoTicker(ticker);
-        if (!tt) return settle('unavailable', `${ticker} has no Tiingo ticker`);
-        const alpacaFirst = db.stats(sym, '1Day').earliest;
-        if (alpacaFirst === null) return settle('unavailable', `no Alpaca daily bars to extend for ${ticker}`);
-        const wait = this.deferral(db, tt, now);
-        if (wait) return settle('limited', wait.why, wait.until);
+        // Checked, counted and marked as in progress in one step, so two servers sharing the
+        // database neither pass a limit together nor ask for the same ticker twice.
+        const claim = db.exclusive((): { ticker: string; alpacaFirst: number } | { retryAt: number | null } => {
+            const now = this.now();
+            const prev = db.prehistoryState(sym);
+            if (prev && (prev.state === 'done' || prev.state === 'mismatch' || prev.state === 'unavailable')) return { retryAt: null };
+            if (prev && prev.retryAt > now) return { retryAt: prev.retryAt };
+            const tt = tiingoTicker(ticker);
+            if (!tt) return { retryAt: settle('unavailable', `${ticker} has no Tiingo ticker`) };
+            const first = db.stats(sym, '1Day').earliest;
+            if (first === null) return { retryAt: settle('unavailable', `no Alpaca daily bars to extend for ${ticker}`) };
+            const wait = this.deferral(db, tt, now);
+            if (wait) return { retryAt: settle('limited', wait.why, wait.until) };
+            // Counted before it is sent: a crash or a timeout still spent the request.
+            db.tiingoRecord(tt, now);
+            settle('pending', `asking Tiingo for ${tt}`, now + CLAIM_MS);
+            return { ticker: tt, alpacaFirst: first };
+        });
+        if ('retryAt' in claim) return claim.retryAt;
+        const { ticker: tt, alpacaFirst } = claim;
 
-        // Counted before it is sent: a crash or a timeout still spent the request.
-        db.tiingoRecord(tt, now);
         let res: { status: number; body: unknown };
         try {
             res = await this.fetchDaily(tt);

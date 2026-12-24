@@ -189,6 +189,10 @@ arrancar Node muestra un aviso «SQLite is an experimental feature», que es esp
 - **Se puede borrar cuando quieras**: con la app cerrada, borra la carpeta `.cache` y se vuelve a
   armar sola. Si el archivo se daña, la app lo recrea; si la base no se puede usar, los gráficos
   siguen funcionando directo contra la fuente.
+- **Dos servidores a la vez** (`dev` y `preview` en puertos distintos) pueden compartir la base: los
+  límites gratuitos de Tiingo se cuentan entre los dos y no se pide dos veces el mismo ticker. Si
+  otro proceso tiene la base bloqueada al abrirla, no se borra: ese servidor consulta directo a la
+  fuente y vuelve a intentar más tarde. La conexión en vivo de Alpaca sigue siendo una por cuenta.
 - Para ver el estado de un símbolo: <http://localhost:5173/api/history/status?symbol=ALPACA:AAPL>
   (primera y última vela guardadas, cantidad de velas de 1 minuto y diarias, si la historia está
   completa y cuántas consultas se hicieron a la fuente). En `ALPACA:` incluye `tiingo`: si hay

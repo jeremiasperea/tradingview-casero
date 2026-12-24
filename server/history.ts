@@ -283,6 +283,8 @@ export interface Coverage {
 }
 
 const CORRUPT = /malformed|not a database|corrupt|SQLITE_CORRUPT|SQLITE_NOTADB|disk image/i;
+/** Another process holds the file: never a reason to delete it. */
+const LOCKED = /database (?:\w+ )?is locked|SQLITE_BUSY|SQLITE_LOCKED/i;
 
 export class HistoryDb {
     readonly file: string;
@@ -298,7 +300,7 @@ export class HistoryDb {
         return this.db !== null;
     }
 
-    /** Opens (or creates) the database; an unreadable file is deleted and created again. */
+    /** Opens (or creates) the database; an unreadable file is deleted and created again, a locked one is left alone. */
     open(): boolean {
         if (this.db) return true;
         if (Date.now() - this.failedAt < DB_RETRY) return false;
@@ -308,6 +310,11 @@ export class HistoryDb {
             this.db = this.openFile(S);
             return true;
         } catch (err) {
+            if (LOCKED.test(reason(err))) {
+                this.failedAt = Date.now();
+                warn(`locked:${this.file}`, `cache file in use by another process, serving upstream only for now (${reason(err)})`);
+                return false;
+            }
             warn(`open:${this.file}`, `cache file unreadable, recreating it (${reason(err)})`);
         }
         try {
@@ -325,7 +332,7 @@ export class HistoryDb {
         mkdirSync(dirname(this.file), { recursive: true });
         const db = new S.DatabaseSync(this.file);
         try {
-            db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+            db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
             const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
             if (version !== SCHEMA_VERSION) {
                 db.exec('DROP TABLE IF EXISTS bars_1m; DROP TABLE IF EXISTS bars_1d; DROP TABLE IF EXISTS coverage; DROP TABLE IF EXISTS symbols; DROP TABLE IF EXISTS tiingo_state;');
@@ -537,6 +544,24 @@ export class HistoryDb {
                 this.writeState(db, symbol, row);
                 db.exec('COMMIT');
                 return true;
+            } catch (err) {
+                if (db.isTransaction) db.exec('ROLLBACK');
+                throw err;
+            }
+        });
+    }
+
+    /**
+     * Runs `fn` holding the database's write lock, in one transaction: what it reads cannot change
+     * under it, even when another process (dev and preview together) uses the same file.
+     */
+    exclusive<T>(fn: () => T): T {
+        return this.run((db) => {
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                const out = fn();
+                db.exec('COMMIT');
+                return out;
             } catch (err) {
                 if (db.isTransaction) db.exec('ROLLBACK');
                 throw err;

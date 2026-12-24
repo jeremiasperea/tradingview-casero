@@ -3,6 +3,8 @@
 // key. A fake Tiingo upstream answers like /tiingo/daily/<ticker>/prices; nothing reaches the network.
 // Run: npm run test:unit (imported from tests/unit/history.unit.ts)
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,6 +267,73 @@ test('Tiingo answering 429 marks the ticker limited; 404 marks it unavailable', 
     assert.equal(b.cache.status('AAPL').tiingo?.state, 'unavailable');
     await open(b.cache);
     assert.equal(t404.calls.length, 1);
+});
+
+// ── Two servers on one database (dev + preview) ─────────────────────────────────────────
+
+/** A second connection to the same file, like another server process has. */
+function secondDb(first: HistoryDb): HistoryDb {
+    const db = new HistoryDb(first.file);
+    opened.push(db);
+    return db;
+}
+/** AAPL with its Alpaca days stored and Tiingo not asked yet. */
+async function withoutTiingo(): Promise<{ db: HistoryDb; sym: number }> {
+    const { db, cache } = setup({ key: '' });
+    await open(cache);
+    return { db, sym: db.symbolId('alpaca', 'AAPL', false)! };
+}
+
+test('two servers sharing the database ask Tiingo once for the same ticker', async () => {
+    const { db, sym } = await withoutTiingo();
+    const tiingo = new FakeTiingo();
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = async (ticker: string): Promise<{ status: number; body: unknown }> => {
+        const r = await tiingo.fetchDaily(ticker);
+        await gate;
+        return r;
+    };
+    const a = new TiingoFiller({ apiKey: KEY, fetchDaily: slow, now: () => NOW });
+    const b = new TiingoFiller({ apiKey: KEY, fetchDaily: tiingo.fetchDaily, now: () => NOW });
+    const first = a.fill(db, 'AAPL', sym, () => true);
+    const retryAt = await b.fill(secondDb(db), 'AAPL', sym, () => true);
+    assert.deepEqual(tiingo.calls, ['AAPL']);
+    assert.ok(retryAt !== null && retryAt > NOW); // the second server looks again later
+    release();
+    assert.equal(await first, null);
+    assert.equal(db.prehistoryState(sym)?.state, 'done');
+    assert.equal(db.tiingoUsage('AAPL', NOW).hour, 1);
+});
+
+test('a request being counted by another process is seen by the limit check', async () => {
+    const { db, sym } = await withoutTiingo();
+    // Another process holds the write lock with the last allowed request not committed yet.
+    const other = spawn(
+        process.execPath,
+        [
+            '--no-warnings',
+            '-e',
+            `const { DatabaseSync } = require('node:sqlite');
+             const db = new DatabaseSync(process.argv[1]);
+             db.exec('BEGIN IMMEDIATE');
+             db.prepare('INSERT INTO tiingo_requests (at, ticker) VALUES (?, ?)').run(Number(process.argv[2]), 'OTHER');
+             process.stdout.write('locked');
+             setTimeout(() => { db.exec('COMMIT'); db.close(); }, 500);`,
+            db.file,
+            String(NOW),
+        ],
+        { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    const exited = once(other, 'exit');
+    await once(other.stdout, 'data');
+    const tiingo = new FakeTiingo();
+    const filler = new TiingoFiller({ apiKey: KEY, fetchDaily: tiingo.fetchDaily, now: () => NOW, limits: { hour: 1, day: 10, month: 10 } });
+    await filler.fill(db, 'AAPL', sym, () => true);
+    assert.deepEqual(tiingo.calls, []);
+    assert.equal(db.prehistoryState(sym)?.state, 'limited');
+    assert.equal(db.tiingoUsage('AAPL', NOW).hour, 1);
+    assert.equal((await exited)[0], 0);
 });
 
 // ── Key handling ────────────────────────────────────────────────────────────────────────

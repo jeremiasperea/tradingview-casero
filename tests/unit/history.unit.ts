@@ -4,6 +4,7 @@
 // Run: npm run test:unit
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -338,3 +339,17 @@ test('a corrupt database file is recreated; an unusable path falls back to upstr
 });
 
 // The Tiingo pre-history tests run with this file (npm run test:unit runs only this entry point).
+
+test('a database locked by another process is not deleted', () => {
+    const db = tempDb();
+    assert.equal(db.open(), true);
+    const sym = db.symbolId('alpaca', 'AAPL', true);
+    db.close();
+    const holder = new DatabaseSync(db.file);
+    holder.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT;');
+    assert.equal(track(new HistoryDb(db.file)).open(), false);
+    holder.close();
+    const again = track(new HistoryDb(db.file));
+    assert.equal(again.open(), true);
+    assert.equal(again.symbolId('alpaca', 'AAPL', false), sym);
+});
