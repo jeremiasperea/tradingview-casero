@@ -16,7 +16,7 @@ Branch: feat/history-cache. Design notes: Engram odd/stock-data/tasks (merge ent
 
 - T1 [S1-S5] worker — SQLite cache for ALPACA (1m + 1D, backfill, incremental, aggregation, splits) and BYMA daily — commits: a8dabd6, 44f40f4; unit 7/7, full suite 62/62
 - T2 [S6] explore — research free pre-2016 US daily source — commit: none (research)
-- T3 [S6] worker — integrate Tiingo daily history before Alpaca's first bar (key TIINGO_API_KEY in .env, server-only; split-only adjustment to match Alpaca; stitch + overlap check) — commit: pending; starts after T1 and once the user has the token
+- T3 [S6] worker — integrate Tiingo daily history before Alpaca's first bar (key TIINGO_API_KEY in .env, server-only; split-only adjustment to match Alpaca; stitch + overlap check) — commit: e6a7ccf; unit 17/17, full suite 62/63 (test 28 flaky, passes alone)
 
 ## Log
 
@@ -27,3 +27,4 @@ Branch: feat/history-cache. Design notes: Engram odd/stock-data/tasks (merge ent
 - L5: T2 research: only free pre-2016 US daily source is Tiingo Starter (free account + token; daily since ~1962 for active tickers, delisted only since ~2014; raw + adjusted with splitFactor/divCash; 500 unique symbols/month, 50 req/hour, 1,000/day; "Internal / personal use only... Do not display or share"). Stooq now needs an API key (direct fetch denied). EODHD/FMP/marketstack/Alpha Vantage free tiers too shallow. Tiingo facts from tiingo.com/llms-full.txt, not a live call.
 - L6: User chose "Sí, sumamos Tiingo" for pre-2016 US daily history.
 - L7: T1 real backfill: Alpaca IEX returns AAPL daily and 1m only from 2020-07-27 (not 2016): 627,283 1m + 1,611 daily bars in 122 s, ~41 MB. So without Tiingo, US daily history starts mid-2020 on IEX. BYMA:GGAL 6,348 daily bars since 2001. No unit-level RED was observed for server/history.ts (written before its unit tests); e2e RED observed.
+- L8: Tiingo overlap (median close diff vs Alpaca): AAPL 0.045%, KO 0.026%, SPY 0.014%, BRK.B 0.028%. Request has no endDate (needs split factors after the seam; AAPL 4:1 on 2020-08-31).
