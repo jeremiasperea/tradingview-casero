@@ -207,6 +207,41 @@ test('an overlap mismatch above 1 % stores no Tiingo day and records why', async
     assert.equal(tiingo.calls.length, 1);
 });
 
+test('a mismatch is asked again a day later: Tiingo may publish a split after Alpaca does', async () => {
+    let now = NOW;
+    const tiingo = new FakeTiingo();
+    tiingo.skew = 4; // the answer does not include a 4:1 split yet
+    const { db, cache } = setup({ tiingo, now: () => now });
+    await open(cache);
+    const sym = db.symbolId('alpaca', 'AAPL', false)!;
+    assert.equal(db.prehistoryState(sym)?.state, 'mismatch');
+    assert.equal(db.prehistoryState(sym)?.retryAt, NOW + DAY);
+    now = NOW + DAY - MIN;
+    await open(setup({ db, tiingo, now: () => now }).cache);
+    assert.equal(tiingo.calls.length, 1);
+    assert.equal(cache.status('AAPL').tiingo?.state, 'mismatch');
+    tiingo.skew = 1;
+    now = NOW + DAY + MIN;
+    const later = setup({ db, tiingo, now: () => now }).cache;
+    await open(later);
+    assert.equal(tiingo.calls.length, 2);
+    assert.equal(later.status('AAPL').tiingo?.state, 'done');
+    assert.ok(db.stats(sym, '1Day').earliest! < ALPACA_FIRST);
+    // Once stored it is final.
+    now += 2 * DAY;
+    await open(setup({ db, tiingo, now: () => now }).cache);
+    assert.equal(tiingo.calls.length, 2);
+});
+
+test('a mismatch recorded without a retry date (older database) is asked again', async () => {
+    const { db, sym } = await withoutTiingo();
+    db.setPrehistoryState(sym, { state: 'mismatch', earliest: null, bars: 0, overlap: 3, reason: 'old', retryAt: 0, updatedAt: NOW - DAY });
+    const tiingo = new FakeTiingo();
+    await open(setup({ db, tiingo }).cache);
+    assert.equal(tiingo.calls.length, 1);
+    assert.equal(db.prehistoryState(sym)?.state, 'done');
+});
+
 // ── Limits ──────────────────────────────────────────────────────────────────────────────
 
 test('hourly and daily limits defer the request; it resumes once the window frees up', async () => {

@@ -32,6 +32,8 @@ const OVERLAP_DAYS = 20;
 const MIN_OVERLAP = 5;
 const MAX_OVERLAP_DIFF = 0.01;
 const RETRY_AFTER_FAILURE = 30 * 60_000;
+/** Tiingo may publish a split later than Alpaca: its answer is compared again the next day. */
+const RETRY_AFTER_MISMATCH = 24 * HOUR_MS;
 /** The daily bars it extends are being downloaded again. */
 const RETRY_AFTER_CHANGE = 60_000;
 /** How long a request in flight keeps other servers off its ticker (longer than TIMEOUT). */
@@ -206,7 +208,7 @@ export class TiingoFiller implements Prehistory {
         const claim = db.exclusive((): { ticker: string; alpacaFirst: number; until: number } | { retryAt: number | null } => {
             const now = this.now();
             const prev = db.prehistoryState(sym);
-            if (prev && (prev.state === 'done' || prev.state === 'mismatch' || prev.state === 'unavailable')) return { retryAt: null };
+            if (prev && (prev.state === 'done' || prev.state === 'unavailable')) return { retryAt: null };
             if (prev && prev.retryAt > now) return { retryAt: prev.retryAt };
             // Kept apart from the state: a split invalidation drops the state, not the claim.
             const claimed = db.tiingoClaim(sym);
@@ -262,8 +264,9 @@ export class TiingoFiller implements Prehistory {
                         ? `overlap with Alpaca too short (${days} common days of ${OVERLAP_DAYS}); Tiingo data not stored`
                         : `overlap with Alpaca differs by ${pct(diff)} (median of ${days} closes, limit ${pct(MAX_OVERLAP_DIFF)}); Tiingo data not stored`;
                 this.warn(`ALPACA:${ticker} ${why}`);
-                db.setPrehistoryState(sym, row('mismatch', { overlap: Number.isFinite(diff) ? diff : null, reason: why }));
-                return null;
+                const retryAt = this.now() + RETRY_AFTER_MISMATCH;
+                db.setPrehistoryState(sym, row('mismatch', { overlap: Number.isFinite(diff) ? diff : null, reason: why, retryAt }));
+                return retryAt;
             }
             const pre = bars.filter((b) => b[0] < alpacaFirst);
             const stored = db.storePrehistory(sym, pre, row('done', { earliest: pre[0]?.[0] ?? null, bars: pre.length, overlap: diff }));

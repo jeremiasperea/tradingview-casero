@@ -151,7 +151,8 @@ anteriores a la primera vela de Alpaca con los datos de fin de día de
   los splits posteriores (no los precios «adj» de Tiingo, que además descuentan dividendos). Antes
   de guardar, se comparan los cierres de los primeros 20 días de Alpaca con los de Tiingo: si la
   mediana de la diferencia supera el 1 %, no se guarda nada de Tiingo para ese ticker y el estado
-  lo explica (`mismatch`). Medido: AAPL 0,05 %, KO 0,03 %, SPY 0,01 %, BRK.B 0,03 %.
+  lo explica (`mismatch`). Se vuelve a pedir pasado un día, por si Tiingo publica un split más
+  tarde que Alpaca. Medido: AAPL 0,05 %, KO 0,03 %, SPY 0,01 %, BRK.B 0,03 %.
 - **Costura y volumen**: Alpaca manda desde su primera vela; Tiingo solo llena los días
   anteriores, sin días repetidos ni faltantes. El **volumen salta** en esa fecha: el de Tiingo es
   el consolidado de todo el mercado y el de IEX es solo el de esa bolsa (mucho menor).
