@@ -336,6 +336,119 @@ test('a request being counted by another process is seen by the limit check', as
     assert.equal((await exited)[0], 0);
 });
 
+test('several server processes together never pass a Tiingo limit nor repeat a ticker', async () => {
+    const db = tempDb();
+    const first = new FakeAlpaca().d1.slice(0, 30);
+    const tickers = Array.from({ length: 30 }, (_, i) => `T${String.fromCharCode(65 + (i % 26))}${i < 26 ? 'A' : 'B'}`);
+    for (const t of tickers) db.extend(db.symbolId('alpaca', t, true)!, '1Day', first, { lo: 0, hi: NOW, complete: true, refreshedAt: NOW });
+    const script = `
+        const [server, file, now, startAt, tickers] = process.argv.slice(1);
+        const { HistoryDb } = await import(server + 'history.ts');
+        const { TiingoFiller } = await import(server + 'tiingo.ts');
+        const db = new HistoryDb(file);
+        db.open();
+        const fetchDaily = async (t) => {
+            process.stdout.write(t + ' ');
+            await new Promise((r) => setTimeout(r, 30));
+            return { status: 404, body: null };
+        };
+        const filler = new TiingoFiller({ apiKey: 'k', fetchDaily, now: () => Number(now), limits: { hour: 7, day: 100, month: 100 } });
+        while (Date.now() < Number(startAt));
+        await Promise.all(tickers.split(',').map((t) => filler.fill(db, t, db.symbolId('alpaca', t, false), () => true)));
+        db.close();`;
+    const startAt = String(Date.now() + 1000);
+    const asked = await Promise.all(
+        Array.from({ length: 4 }, async () => {
+            const args = ['--no-warnings', '--experimental-strip-types', '--input-type=module', '-e', script, new URL('../../server/', import.meta.url).href, db.file, String(NOW), startAt, tickers.join(',')];
+            const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+            let out = '';
+            child.stdout.on('data', (d) => (out += d));
+            assert.equal((await once(child, 'close'))[0], 0);
+            return out.split(' ').filter(Boolean);
+        }),
+    );
+    const all = asked.flat();
+    assert.equal(all.length, 7);
+    assert.equal(new Set(all).size, 7);
+    assert.equal(db.tiingoUsage('TAA', NOW).hour, 7);
+});
+
+for (const back of [true, false]) {
+    test(`a split invalidation during a request: no second request meanwhile, and the ticker is not written off (daily bars ${back ? 'already back' : 'still missing'})`, async () => {
+        const { db, sym } = await withoutTiingo();
+        const other = secondDb(db);
+        const tiingo = new FakeTiingo();
+        let now = NOW;
+        let release = (): void => {};
+        const gate = new Promise<void>((r) => (release = r));
+        const slow = async (ticker: string): Promise<{ status: number; body: unknown }> => {
+            const r = await tiingo.fetchDaily(ticker);
+            await gate;
+            return r;
+        };
+        // The other server detects the split, so this one still believes its request is current.
+        const first = new TiingoFiller({ apiKey: KEY, fetchDaily: slow, now: () => now }).fill(db, 'AAPL', sym, () => !back);
+        const days = db.allRows(sym, '1Day');
+        const restore = (): boolean => other.extend(sym, '1Day', days, { lo: 0, hi: NOW, complete: true, refreshedAt: NOW });
+        const second = new TiingoFiller({ apiKey: KEY, fetchDaily: tiingo.fetchDaily, now: () => now });
+        other.clearSymbol(sym);
+        if (back) {
+            restore();
+            assert.ok((await second.fill(other, 'AAPL', sym, () => true))! > NOW);
+        }
+        assert.deepEqual(tiingo.calls, ['AAPL']);
+        release();
+        await first;
+        if (!back) restore();
+        now += 3 * MIN;
+        assert.equal(await second.fill(other, 'AAPL', sym, () => true), null);
+        assert.equal(db.prehistoryState(sym)?.state, 'done');
+        assert.equal(tiingo.calls.length, 2);
+    });
+}
+
+test('a retry that falls due while the same ticker is still backfilling is not lost', async () => {
+    const { db, sym } = await withoutTiingo();
+    let now = NOW + 5 * MIN; // new minutes to download
+    const due = now + 1000;
+    db.setPrehistoryState(sym, { state: 'pending', earliest: null, bars: 0, overlap: null, reason: 'left by a crash', retryAt: due, updatedAt: NOW });
+    const upstream = new FakeAlpaca();
+    const tiingo = new FakeTiingo();
+    const cache = new AlpacaCache({
+        db: getter(db),
+        // The 1-minute part of the backfill outlasts the retry timer (1 s).
+        fetchPage: async (t, tf, q) => {
+            if (tf === '1Min') {
+                await new Promise((r) => setTimeout(r, 1500));
+                now = due + 1000;
+            }
+            return upstream.fetchPage(t, tf, q);
+        },
+        now: () => now,
+        pause: 0,
+        busyWait: 0,
+        prehistory: new TiingoFiller({ apiKey: KEY, fetchDaily: tiingo.fetchDaily, now: () => now }),
+    });
+    cache.ensureBackfill('AAPL');
+    await cache.idle();
+    assert.deepEqual(tiingo.calls, ['AAPL']);
+    assert.equal(db.prehistoryState(sym)?.state, 'done');
+});
+
+test('an exclusive step that throws discards its writes and frees the lock', () => {
+    const db = tempDb();
+    assert.throws(() =>
+        db.exclusive(() => {
+            db.tiingoRecord('AAPL', NOW);
+            throw new Error('boom');
+        }),
+    );
+    const other = secondDb(db);
+    assert.equal(other.tiingoUsage('AAPL', NOW).hour, 0);
+    other.exclusive(() => other.tiingoRecord('AAPL', NOW));
+    assert.equal(db.tiingoUsage('AAPL', NOW).hour, 1);
+});
+
 // ── Key handling ────────────────────────────────────────────────────────────────────────
 
 test('the key never reaches a status message or a log line', async () => {

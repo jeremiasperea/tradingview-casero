@@ -249,6 +249,10 @@ CREATE TABLE IF NOT EXISTS tiingo_symbols (
     ticker TEXT NOT NULL,
     PRIMARY KEY (month, ticker)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tiingo_claims (
+    symbol INTEGER PRIMARY KEY,    -- symbols.id; a request for it is in flight in some server
+    until INTEGER NOT NULL         -- ignored after this time (that server died)
+);
 `;
 
 export type PrehistoryState = 'pending' | 'done' | 'mismatch' | 'limited' | 'unavailable';
@@ -283,6 +287,8 @@ export interface Coverage {
 }
 
 const CORRUPT = /malformed|not a database|corrupt|SQLITE_CORRUPT|SQLITE_NOTADB|disk image/i;
+/** Wait for a locked file when opening it, in ms: short, because it blocks the whole server. */
+const OPEN_WAIT = 1000;
 /** Another process holds the file: never a reason to delete it. */
 const LOCKED = /database (?:\w+ )?is locked|SQLITE_BUSY|SQLITE_LOCKED/i;
 
@@ -332,7 +338,7 @@ export class HistoryDb {
         mkdirSync(dirname(this.file), { recursive: true });
         const db = new S.DatabaseSync(this.file);
         try {
-            db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+            db.exec(`PRAGMA busy_timeout = ${OPEN_WAIT}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`);
             const version = Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
             if (version !== SCHEMA_VERSION) {
                 db.exec('DROP TABLE IF EXISTS bars_1m; DROP TABLE IF EXISTS bars_1d; DROP TABLE IF EXISTS coverage; DROP TABLE IF EXISTS symbols; DROP TABLE IF EXISTS tiingo_state;');
@@ -341,6 +347,7 @@ export class HistoryDb {
             }
             db.exec(PREHISTORY_SCHEMA);
             db.prepare('SELECT count(*) FROM coverage').get();
+            db.exec('PRAGMA busy_timeout = 5000');
             return db;
         } catch (err) {
             db.close();
@@ -567,6 +574,23 @@ export class HistoryDb {
                 throw err;
             }
         });
+    }
+
+    /** Until when a server has claimed the pre-history request of `symbol`; null when none has. */
+    tiingoClaim(symbol: number): number | null {
+        return this.run((db) => {
+            const r = this.stmt(db, 'SELECT until FROM tiingo_claims WHERE symbol = ?').get(symbol) as { until: number } | undefined;
+            return r ? Number(r.until) : null;
+        });
+    }
+
+    setTiingoClaim(symbol: number, until: number): void {
+        this.run((db) => this.stmt(db, 'INSERT OR REPLACE INTO tiingo_claims (symbol, until) VALUES (?, ?)').run(symbol, until));
+    }
+
+    /** Drops the claim taken until `until` (not a later one of another server). */
+    releaseTiingoClaim(symbol: number, until: number): void {
+        this.run((db) => this.stmt(db, 'DELETE FROM tiingo_claims WHERE symbol = ? AND until = ?').run(symbol, until));
     }
 
     /** Counts one pre-history request for `ticker` at `at` (and forgets requests older than 2 days). */
@@ -1057,7 +1081,9 @@ export class AlpacaCache {
         const delay = Math.min(Math.max(retryAt - this.now(), 1000), 2 ** 31 - 1);
         const timer = setTimeout(() => {
             this.retries.delete(ticker);
-            this.ensureBackfill(ticker);
+            // Still backfilling (its pre-history step already passed): go through it once more.
+            if (this.running === ticker && !this.queue.includes(ticker)) this.queue.push(ticker);
+            else this.ensureBackfill(ticker);
         }, delay);
         timer.unref?.();
         this.retries.set(ticker, timer);

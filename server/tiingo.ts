@@ -32,6 +32,8 @@ const OVERLAP_DAYS = 20;
 const MIN_OVERLAP = 5;
 const MAX_OVERLAP_DIFF = 0.01;
 const RETRY_AFTER_FAILURE = 30 * 60_000;
+/** The daily bars it extends are being downloaded again. */
+const RETRY_AFTER_CHANGE = 60_000;
 /** How long a request in flight keeps other servers off its ticker (longer than TIMEOUT). */
 const CLAIM_MS = 2 * 60_000;
 
@@ -201,11 +203,14 @@ export class TiingoFiller implements Prehistory {
 
         // Checked, counted and marked as in progress in one step, so two servers sharing the
         // database neither pass a limit together nor ask for the same ticker twice.
-        const claim = db.exclusive((): { ticker: string; alpacaFirst: number } | { retryAt: number | null } => {
+        const claim = db.exclusive((): { ticker: string; alpacaFirst: number; until: number } | { retryAt: number | null } => {
             const now = this.now();
             const prev = db.prehistoryState(sym);
             if (prev && (prev.state === 'done' || prev.state === 'mismatch' || prev.state === 'unavailable')) return { retryAt: null };
             if (prev && prev.retryAt > now) return { retryAt: prev.retryAt };
+            // Kept apart from the state: a split invalidation drops the state, not the claim.
+            const claimed = db.tiingoClaim(sym);
+            if (claimed !== null && claimed > now) return { retryAt: claimed };
             const tt = tiingoTicker(ticker);
             if (!tt) return { retryAt: settle('unavailable', `${ticker} has no Tiingo ticker`) };
             const first = db.stats(sym, '1Day').earliest;
@@ -215,50 +220,58 @@ export class TiingoFiller implements Prehistory {
             // Counted before it is sent: a crash or a timeout still spent the request.
             db.tiingoRecord(tt, now);
             settle('pending', `asking Tiingo for ${tt}`, now + CLAIM_MS);
-            return { ticker: tt, alpacaFirst: first };
+            db.setTiingoClaim(sym, now + CLAIM_MS);
+            return { ticker: tt, alpacaFirst: first, until: now + CLAIM_MS };
         });
         if ('retryAt' in claim) return claim.retryAt;
-        const { ticker: tt, alpacaFirst } = claim;
+        const { ticker: tt, alpacaFirst, until } = claim;
+        const mine = (): boolean => current() && db.tiingoClaim(sym) === until;
 
-        let res: { status: number; body: unknown };
         try {
-            res = await this.fetchDaily(tt);
-        } catch (err) {
-            const why = `could not reach Tiingo for ${tt}: ${err instanceof Error ? err.message : String(err)}`;
-            this.warn(why);
-            return current() ? settle('pending', why, this.now() + RETRY_AFTER_FAILURE) : null;
-        }
-        if (!current()) return null;
-        if (res.status === 404) return settle('unavailable', `Tiingo has no daily history for ${tt}`);
-        if (res.status === 429) return settle('limited', 'Tiingo refused the request (HTTP 429, rate limit)', this.now() + HOUR_MS);
-        if (res.status === 401 || res.status === 403) {
-            const why = `Tiingo rejected the key (HTTP ${res.status}); check TIINGO_API_KEY in .env`;
-            this.warn(why);
-            return settle('pending', why, this.now() + HOUR_MS);
-        }
-        if (res.status !== 200) {
-            const detail = res.body && typeof res.body === 'object' && typeof (res.body as { detail?: unknown }).detail === 'string' ? `: ${(res.body as { detail: string }).detail}` : '';
-            const why = `HTTP ${res.status} from Tiingo for ${tt}${detail}`;
-            this.warn(why);
-            return settle('pending', why, this.now() + RETRY_AFTER_FAILURE);
-        }
-        const bars = splitAdjust(parseTiingoDaily(res.body));
-        if (!bars.length) return settle('unavailable', `Tiingo returned no daily rows for ${tt}`);
+            let res: { status: number; body: unknown };
+            try {
+                res = await this.fetchDaily(tt);
+            } catch (err) {
+                const why = `could not reach Tiingo for ${tt}: ${err instanceof Error ? err.message : String(err)}`;
+                this.warn(why);
+                return mine() ? settle('pending', why, this.now() + RETRY_AFTER_FAILURE) : null;
+            }
+            if (!mine()) return null;
+            // Another server dropped the daily bars (a split): this answer has nothing to extend.
+            if (db.stats(sym, '1Day').earliest !== alpacaFirst) return settle('pending', `the stored history of ${ticker} changed meanwhile`, this.now() + RETRY_AFTER_CHANGE);
+            if (res.status === 404) return settle('unavailable', `Tiingo has no daily history for ${tt}`);
+            if (res.status === 429) return settle('limited', 'Tiingo refused the request (HTTP 429, rate limit)', this.now() + HOUR_MS);
+            if (res.status === 401 || res.status === 403) {
+                const why = `Tiingo rejected the key (HTTP ${res.status}); check TIINGO_API_KEY in .env`;
+                this.warn(why);
+                return settle('pending', why, this.now() + HOUR_MS);
+            }
+            if (res.status !== 200) {
+                const detail = res.body && typeof res.body === 'object' && typeof (res.body as { detail?: unknown }).detail === 'string' ? `: ${(res.body as { detail: string }).detail}` : '';
+                const why = `HTTP ${res.status} from Tiingo for ${tt}${detail}`;
+                this.warn(why);
+                return settle('pending', why, this.now() + RETRY_AFTER_FAILURE);
+            }
+            const bars = splitAdjust(parseTiingoDaily(res.body));
+            if (!bars.length) return settle('unavailable', `Tiingo returned no daily rows for ${tt}`);
 
-        const { diff, days } = overlapDiff(db.rowsAsc(sym, '1Day', alpacaFirst, OVERLAP_DAYS), bars);
-        if (days < MIN_OVERLAP || !(diff <= MAX_OVERLAP_DIFF)) {
-            const why =
-                days < MIN_OVERLAP
-                    ? `overlap with Alpaca too short (${days} common days of ${OVERLAP_DAYS}); Tiingo data not stored`
-                    : `overlap with Alpaca differs by ${pct(diff)} (median of ${days} closes, limit ${pct(MAX_OVERLAP_DIFF)}); Tiingo data not stored`;
-            this.warn(`ALPACA:${ticker} ${why}`);
-            db.setPrehistoryState(sym, row('mismatch', { overlap: Number.isFinite(diff) ? diff : null, reason: why }));
+            const { diff, days } = overlapDiff(db.rowsAsc(sym, '1Day', alpacaFirst, OVERLAP_DAYS), bars);
+            if (days < MIN_OVERLAP || !(diff <= MAX_OVERLAP_DIFF)) {
+                const why =
+                    days < MIN_OVERLAP
+                        ? `overlap with Alpaca too short (${days} common days of ${OVERLAP_DAYS}); Tiingo data not stored`
+                        : `overlap with Alpaca differs by ${pct(diff)} (median of ${days} closes, limit ${pct(MAX_OVERLAP_DIFF)}); Tiingo data not stored`;
+                this.warn(`ALPACA:${ticker} ${why}`);
+                db.setPrehistoryState(sym, row('mismatch', { overlap: Number.isFinite(diff) ? diff : null, reason: why }));
+                return null;
+            }
+            const pre = bars.filter((b) => b[0] < alpacaFirst);
+            const stored = db.storePrehistory(sym, pre, row('done', { earliest: pre[0]?.[0] ?? null, bars: pre.length, overlap: diff }));
+            if (stored) console.info(`[tiingo] ALPACA:${ticker}: ${pre.length} daily bars before ${new Date(alpacaFirst).toISOString().slice(0, 10)} (overlap ${pct(diff)})`);
             return null;
+        } finally {
+            db.releaseTiingoClaim(sym, until);
         }
-        const pre = bars.filter((b) => b[0] < alpacaFirst);
-        const stored = db.storePrehistory(sym, pre, row('done', { earliest: pre[0]?.[0] ?? null, bars: pre.length, overlap: diff }));
-        if (stored) console.info(`[tiingo] ALPACA:${ticker}: ${pre.length} daily bars before ${new Date(alpacaFirst).toISOString().slice(0, 10)} (overlap ${pct(diff)})`);
-        return null;
     }
 }
 
