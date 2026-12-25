@@ -239,8 +239,6 @@ export class TiingoFiller implements Prehistory {
                 return mine() ? settle('pending', why, this.now() + RETRY_AFTER_FAILURE) : null;
             }
             if (!mine()) return null;
-            // Another server dropped the daily bars (a split): this answer has nothing to extend.
-            if (db.stats(sym, '1Day').earliest !== alpacaFirst) return settle('pending', `the stored history of ${ticker} changed meanwhile`, this.now() + RETRY_AFTER_CHANGE);
             if (res.status === 404) return settle('unavailable', `Tiingo has no daily history for ${tt}`);
             if (res.status === 429) return settle('limited', 'Tiingo refused the request (HTTP 429, rate limit)', this.now() + HOUR_MS);
             if (res.status === 401 || res.status === 403) {
@@ -257,6 +255,8 @@ export class TiingoFiller implements Prehistory {
             const bars = splitAdjust(parseTiingoDaily(res.body));
             if (!bars.length) return settle('unavailable', `Tiingo returned no daily rows for ${tt}`);
 
+            // Another server dropped the daily bars (a split): this answer has nothing to extend.
+            if (db.stats(sym, '1Day').earliest !== alpacaFirst) return settle('pending', `the stored history of ${ticker} changed meanwhile`, this.now() + RETRY_AFTER_CHANGE);
             const { diff, days } = overlapDiff(db.rowsAsc(sym, '1Day', alpacaFirst, OVERLAP_DAYS), bars);
             if (days < MIN_OVERLAP || !(diff <= MAX_OVERLAP_DIFF)) {
                 const why =

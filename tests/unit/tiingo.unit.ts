@@ -442,6 +442,28 @@ for (const back of [true, false]) {
     });
 }
 
+for (const [status, state, reason] of [
+    [429, 'limited', /429/],
+    [401, 'pending', /rejected the key/],
+    [403, 'pending', /rejected the key/],
+] as const) {
+    test(`Tiingo answering ${status} while the daily bars were dropped still waits an hour and says why`, async () => {
+        const { db, sym } = await withoutTiingo();
+        const tiingo = new FakeTiingo();
+        tiingo.status = status;
+        const fetchDaily = async (ticker: string): Promise<{ status: number; body: unknown }> => {
+            secondDb(db).clearSymbol(sym); // another server detects a split meanwhile
+            return tiingo.fetchDaily(ticker);
+        };
+        const retryAt = await new TiingoFiller({ apiKey: KEY, fetchDaily, now: () => NOW }).fill(db, 'AAPL', sym, () => true);
+        assert.equal(retryAt, NOW + HOUR);
+        const row = db.prehistoryState(sym);
+        assert.equal(row?.state, state);
+        assert.equal(row?.retryAt, NOW + HOUR);
+        assert.match(row?.reason ?? '', reason);
+    });
+}
+
 test('a retry that falls due while the same ticker is still backfilling is not lost', async () => {
     const { db, sym } = await withoutTiingo();
     let now = NOW + 5 * MIN; // new minutes to download
