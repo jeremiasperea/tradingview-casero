@@ -435,6 +435,18 @@ test('a retry that falls due while the same ticker is still backfilling is not l
     assert.equal(db.prehistoryState(sym)?.state, 'done');
 });
 
+test('a claim that cannot be released does not hide the result of the request', async () => {
+    const { db, sym } = await withoutTiingo();
+    const tiingo = new FakeTiingo();
+    tiingo.status = 500;
+    db.releaseTiingoClaim = () => {
+        throw new Error('database is locked');
+    };
+    const filler = new TiingoFiller({ apiKey: KEY, fetchDaily: tiingo.fetchDaily, now: () => NOW });
+    assert.equal(await filler.fill(db, 'AAPL', sym, () => true), NOW + 30 * MIN);
+    assert.equal(db.prehistoryState(sym)?.state, 'pending');
+});
+
 test('an exclusive step that throws discards its writes and frees the lock', () => {
     const db = tempDb();
     assert.throws(() =>

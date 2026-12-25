@@ -270,7 +270,12 @@ export class TiingoFiller implements Prehistory {
             if (stored) console.info(`[tiingo] ALPACA:${ticker}: ${pre.length} daily bars before ${new Date(alpacaFirst).toISOString().slice(0, 10)} (overlap ${pct(diff)})`);
             return null;
         } finally {
-            db.releaseTiingoClaim(sym, until);
+            try {
+                db.releaseTiingoClaim(sym, until);
+            } catch (err) {
+                // It expires by itself; the result of the request matters more.
+                this.warn(`could not release the claim on ${tt}: ${err instanceof Error ? err.message : String(err)}`);
+            }
         }
     }
 }
