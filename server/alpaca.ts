@@ -32,6 +32,7 @@
 // origin, so the Content-Security-Policy (`connect-src 'self'`) needs no change.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import { AnswerCache } from './answer-cache.ts';
 import { AlpacaCache, Busy, HISTORY_EARLY, registerAlpacaCache, historyDb, validAlpacaTicker, type Bar, type FetchPage } from './history.ts';
 import { readCapped, withHostSlot } from './macro.ts';
 import { tiingoFiller } from './tiingo.ts';
@@ -52,6 +53,8 @@ const PAST_TTL = 10 * 60_000;
 const SNAPSHOT_TTL = 15_000;
 const MISSING_TTL = 10 * 60_000;
 const MAX_CACHED = 300;
+/** Bars kept in memory over all cached answers: 300 of the default size, 30 of the largest. */
+const MAX_CACHED_BARS = 300_000;
 const FLUSH_EVERY = 500;
 const HEARTBEAT_EVERY = 25_000;
 /** The earliest `start`/`end` accepted from the browser (Tiingo's daily history reaches the 1960s). */
@@ -97,7 +100,7 @@ const positive = (v: unknown): number | null => {
 
 class AlpacaService {
     private readonly spent: number[] = [];
-    private readonly bars = new Map<string, { at: number; ttl: number; payload?: BarsPayload; missing?: string }>();
+    private readonly bars = new AnswerCache<{ at: number; ttl: number; payload?: BarsPayload; missing?: string }>(MAX_CACHED, MAX_CACHED_BARS);
     private readonly barJobs = new Map<string, Promise<BarsPayload>>();
     private readonly snapshots = new Map<string, { at: number; snap: Snapshot | null }>();
     private readonly relay: Relay;
@@ -274,9 +277,7 @@ class AlpacaService {
     }
 
     private remember(id: string, entry: { at: number; ttl: number; payload?: BarsPayload; missing?: string }): void {
-        this.bars.delete(id);
-        this.bars.set(id, entry);
-        while (this.bars.size > MAX_CACHED) this.bars.delete(this.bars.keys().next().value!);
+        this.bars.set(id, entry, entry.payload?.bars.length ?? 0);
     }
 
     // ── HTTP ──
